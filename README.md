@@ -788,3 +788,428 @@ NAME                        IP
 first-app-7d9f8c6b5-4xk2p   10.128.2.15
 first-app-7d9f8c6b5-9tqzm   10.131.0.22
 ```
+
+# Importing, Exporting and Configuring Resources in OpenShift
+
+## Summary
+
+This lesson covers how to manage the lifecycle of Kubernetes resources with `oc`:
+
+- **Import:** Use `oc apply -f` with a single YAML/JSON file or a whole directory. OpenShift creates the resources that don't exist yet and updates the ones that do.
+- **Export:** Use `oc get <resource> <name> -o yaml > file.yaml` to save resource definitions for backup, to copy a project, or to share with others. For secrets and config maps, `oc extract` writes their data straight to files.
+- **Configure:** Edit the exported YAML (for example the replicas, environment variables or ports) and run `oc apply` again. If the resource was created another way (such as with `oc new-app`), you get a one-time warning about a missing annotation, but the change is still applied.
+- **Imperative vs. declarative:** `oc create`, `patch`, `replace`, `edit` and `delete` are *imperative*, meaning you tell OpenShift exactly what to do. `oc apply` is *declarative*, meaning you describe the desired state and OpenShift works out the changes. `oc apply --force` deletes and recreates the resource when an immutable field has to change, so use it with care. In general, prefer `oc apply` because it fits infrastructure-as-code practices.
+
+---
+
+## Command list
+
+| # | Purpose | Command |
+|---|---|---|
+| 1 | Import (create/update) from a directory | `oc apply -f <directory>/` |
+| 2 | Import from a single file | `oc apply -f <file>.yaml` |
+| 3 | Export one resource to YAML | `oc get <resource> <name> -o yaml > <file>.yaml` |
+| 4 | Export multiple resources | `oc get <res1>,<res2> <name> -o yaml > <file>.yaml` |
+| 5 | Extract a secret or config map to files | `oc extract secret/<name> [--to=<dir>]` |
+| 6 | Re-apply a modified configuration | `oc apply -f <file>.yaml` |
+| 7 | Force an update (delete and recreate) | `oc apply -f <file>.yaml --force` |
+| 8 | Create a resource (imperative) | `oc create -f <file>.yaml` |
+| 9 | Patch specific fields | `oc patch <resource> <name> -p '<json>'` |
+| 10 | Replace a resource completely | `oc replace -f <file>.yaml` |
+| 11 | Edit a resource live in an editor | `oc edit <resource> <name>` |
+| 12 | Delete a resource | `oc delete <resource> <name>` / `oc delete -f <file>.yaml` |
+| 13 | Help | `oc -h` / `oc <command> -h` |
+
+---
+
+# Examples with sample output
+
+> The output below is made up but realistic, so names and values will differ in your cluster.
+
+---
+
+## 1. Import from a directory: `oc apply -f <directory>/`
+
+```bash
+ls manifests/
+```
+```
+configmap.yaml  deployment.yaml  service.yaml
+```
+
+```bash
+oc apply -f manifests/
+```
+```
+configmap/app-config created
+deployment.apps/web-app created
+service/web-app created
+```
+
+Running it again with no changes:
+```bash
+oc apply -f manifests/
+```
+```
+configmap/app-config unchanged
+deployment.apps/web-app unchanged
+service/web-app unchanged
+```
+
+---
+
+## 2. Import from a single file: `oc apply -f <file>.yaml`
+
+```bash
+oc apply -f manifests/service.yaml
+```
+```
+service/web-app created
+```
+
+---
+
+## 3. Export one resource to YAML: `oc get ... -o yaml > file`
+
+```bash
+oc get deployment first-app -o yaml > my-deployment.yaml
+```
+*(no output: the definition is written to the file)*
+
+```bash
+head -n 15 my-deployment.yaml
+```
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    deployment.kubernetes.io/revision: "2"
+    openshift.io/generated-by: OpenShiftNewApp
+  labels:
+    app: first-app
+  name: first-app
+  namespace: my-project
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      deployment: first-app
+...
+```
+
+> **Tip:** The exported file also contains cluster-specific fields such as `status`, `uid`, `resourceVersion`, `creationTimestamp` and `managedFields`. Remove them before you reuse the file in another project or cluster.
+
+---
+
+## 4. Export multiple resources: `oc get <res1>,<res2> ...`
+
+```bash
+oc get deployment,service first-app -o yaml > first-app-all.yaml
+```
+
+```bash
+grep '^  kind:' first-app-all.yaml
+```
+```
+  kind: Deployment
+  kind: Service
+```
+
+Export several resource types for a whole app by label:
+```bash
+oc get deployment,service,route,configmap -l app=first-app -o yaml > first-app-backup.yaml
+```
+
+Export other resource types the same way:
+```bash
+oc get service first-app -o yaml > my-service.yaml
+oc get configmap app-config -o yaml > my-configmap.yaml
+oc get secret db-credentials -o yaml > my-secret.yaml
+```
+
+---
+
+## 5. Extract a secret or config map: `oc extract`
+
+First list the secrets and choose one:
+```bash
+oc get secrets
+```
+```
+NAME                       TYPE                                  DATA   AGE
+builder-dockercfg-x7k2p    kubernetes.io/dockercfg               1      2d
+db-credentials             Opaque                                2      1d
+default-dockercfg-8mzqv    kubernetes.io/dockercfg               1      2d
+```
+
+Extract it to the current directory (one file per key):
+```bash
+oc extract secret/db-credentials
+```
+```
+username
+password
+```
+
+```bash
+cat username
+```
+```
+dbadmin
+```
+
+Extract to another directory:
+```bash
+oc extract secret/db-credentials --to=/tmp/db-creds
+```
+```
+/tmp/db-creds/username
+/tmp/db-creds/password
+```
+
+Overwrite files that already exist:
+```bash
+oc extract secret/db-credentials --to=/tmp/db-creds --confirm
+```
+
+Extract a config map:
+```bash
+oc extract configmap/app-config --to=/tmp/app-config
+```
+```
+/tmp/app-config/app.properties
+```
+
+> The transcript says "oak extract" and "Oak get secrets". These are `oc extract` and `oc get secrets`.
+
+---
+
+## 6. Re-apply a modified configuration: `oc apply -f`
+
+Edit the exported file, for example to change the number of replicas:
+```yaml
+spec:
+  replicas: 2   # was 1
+```
+
+Apply it:
+```bash
+oc apply -f my-deployment.yaml
+```
+```
+Warning: resource deployments/first-app is missing the kubectl.kubernetes.io/last-applied-configuration annotation which is required by oc apply. oc apply should only be used on resources created declaratively by either oc create --save-config or oc apply. The missing annotation will be patched automatically.
+deployment.apps/first-app configured
+```
+
+> This warning appears because `first-app` was created with `oc new-app`, not with `oc apply`. It only appears the first time, and the change is still applied.
+
+Check the result:
+```bash
+oc get pods
+```
+```
+NAME                        READY   STATUS    RESTARTS   AGE
+first-app-7d9f8c6b5-4xk2p   1/1     Running   0          2d
+first-app-7d9f8c6b5-r8vnc   1/1     Running   0          10s
+```
+
+---
+
+## 7. Force an update: `oc apply --force`
+
+Trying to change an immutable field (for example the deployment's `selector`):
+```bash
+oc apply -f my-deployment.yaml
+```
+```
+The Deployment "first-app" is invalid: spec.selector: Invalid value: v1.LabelSelector{...}: field is immutable
+```
+
+Force it (OpenShift deletes and recreates the resource):
+```bash
+oc apply -f my-deployment.yaml --force
+```
+```
+deployment.apps/first-app configured
+```
+
+> ⚠️ This can cause downtime because the resource is deleted and recreated. Use it with care.
+
+---
+
+## 8. Create a resource (imperative): `oc create`
+
+From a file:
+```bash
+oc create -f manifests/configmap.yaml
+```
+```
+configmap/app-config created
+```
+
+Running it again fails, because `create` doesn't update existing resources:
+```bash
+oc create -f manifests/configmap.yaml
+```
+```
+Error from server (AlreadyExists): error when creating "manifests/configmap.yaml": configmaps "app-config" already exists
+```
+
+Directly from the command line:
+```bash
+oc create configmap app-settings --from-literal=LOG_LEVEL=debug
+```
+```
+configmap/app-settings created
+```
+
+```bash
+oc create deployment nginx --image=nginxinc/nginx-unprivileged
+```
+```
+deployment.apps/nginx created
+```
+
+Save the configuration so that `oc apply` can be used later without the warning:
+```bash
+oc create -f manifests/deployment.yaml --save-config
+```
+
+---
+
+## 9. Patch specific fields: `oc patch`
+
+```bash
+oc patch deployment first-app -p '{"spec":{"replicas":3}}'
+```
+```
+deployment.apps/first-app patched
+```
+
+Patch a config map value:
+```bash
+oc patch configmap app-config -p '{"data":{"LOG_LEVEL":"info"}}'
+```
+```
+configmap/app-config patched
+```
+
+---
+
+## 10. Replace a resource completely: `oc replace`
+
+```bash
+oc replace -f my-deployment.yaml
+```
+```
+deployment.apps/first-app replaced
+```
+
+If the resource doesn't exist:
+```bash
+oc replace -f new-service.yaml
+```
+```
+Error from server (NotFound): error when replacing "new-service.yaml": services "new-service" not found
+```
+
+Delete and recreate:
+```bash
+oc replace -f my-deployment.yaml --force
+```
+```
+deployment.apps "first-app" deleted
+deployment.apps/first-app replaced
+```
+
+---
+
+## 11. Edit a resource live: `oc edit`
+
+```bash
+oc edit deployment first-app
+```
+*(opens the resource YAML in your default editor, such as vi; save and close to apply)*
+```
+deployment.apps/first-app edited
+```
+
+Use another editor:
+```bash
+OC_EDITOR=nano oc edit deployment first-app
+```
+
+---
+
+## 12. Delete a resource: `oc delete`
+
+By name:
+```bash
+oc delete deployment nginx
+```
+```
+deployment.apps "nginx" deleted
+```
+
+Using the same file(s) you applied:
+```bash
+oc delete -f manifests/
+```
+```
+configmap "app-config" deleted
+deployment.apps "web-app" deleted
+service "web-app" deleted
+```
+
+By label:
+```bash
+oc delete all -l app=first-app
+```
+```
+pod "first-app-7d9f8c6b5-4xk2p" deleted
+service "first-app" deleted
+deployment.apps "first-app" deleted
+imagestream.image.openshift.io "first-app" deleted
+```
+
+---
+
+## 13. Help: `oc -h`
+
+```bash
+oc apply -h
+```
+```
+Apply a configuration to a resource by file name or stdin. The resource name must be specified. This resource will be
+created if it doesn't exist yet. To use 'apply', always create the resource initially with either 'apply' or 'create
+--save-config'.
+
+Examples:
+  # Apply the configuration in pod.json to a pod
+  oc apply -f ./pod.json
+...
+Options:
+    --dry-run='none':
+    --force=false:
+    -f, --filename=[]:
+...
+```
+
+---
+
+### Imperative vs. declarative at a glance
+
+| | Imperative (`create`, `patch`, `replace`, `edit`, `delete`) | Declarative (`apply`) |
+|---|---|---|
+| You describe | *What to do* | *The desired end state* |
+| Resource exists already | `create` fails | Updated with only the differences |
+| Resource doesn't exist | `replace`/`patch` fail | Created |
+| Best for | Quick one-off changes | Version-controlled config (infrastructure as code) |
+
+### Exam tip
+
+Add `--dry-run=client -o yaml` to an imperative `create` command to generate a YAML file quickly without creating anything:
+```bash
+oc create deployment web --image=nginxinc/nginx-unprivileged --dry-run=client -o yaml > web.yaml
+```
