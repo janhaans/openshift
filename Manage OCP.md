@@ -1,6 +1,3 @@
-# OpenShift Container Platform
-OCP documentation
-
 # `oc` Quick Reference: Essential CLI Commands
 
 ## Command list
