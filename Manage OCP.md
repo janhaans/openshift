@@ -1514,3 +1514,306 @@ nginx-6b8d9f7c4-p2xqs       nginxinc/nginx-unprivileged
 ### Exam tip
 
 To trace where an image comes from, follow this chain: **pod → `.spec.containers[].image` → image stream tag (`oc describe istag`) → source registry and digest.** For a quick look at an image's metadata, `oc describe istag <stream>:<tag>` is often enough, and it doesn't need cluster-admin rights.
+
+# Creating and Deleting Projects in OpenShift
+
+## Summary
+
+This lesson covers how to manage projects, the basic unit for organizing and isolating resources in OpenShift:
+
+- **Project = namespace:** A project is a Kubernetes namespace with extra annotations and metadata. The two terms are used interchangeably.
+- **Purpose:** Each project holds its own resources (deployments, services, pods) and is the boundary for **access control** and **resource allocation** (quotas).
+- **CLI workflow:**
+  1. Log in as `developer`.
+  2. Create a project with `oc new-project`. It becomes your current project automatically.
+  3. Deploy an app with `oc new-app`.
+  4. Inspect it with `oc get pods`, `oc get all` and `oc describe project`.
+  5. Delete it with `oc delete project`.
+- **Web console:** You can also create a project from the project list (**Create Project**) and delete it with **Actions → Delete Project**, typing the project name to confirm.
+- ⚠️ **Deleting a project deletes everything in it**, so be careful.
+
+---
+
+## Command list
+
+| # | Purpose | Command |
+|---|---|---|
+| 1 | Log in as a user | `oc login -u <user> -p <password> <api-url>` |
+| 2 | Create a new project | `oc new-project <name> [--display-name=...] [--description=...]` |
+| 3 | Show the current project | `oc project` |
+| 4 | List all projects you can access | `oc projects` / `oc get projects` |
+| 5 | Switch to another project | `oc project <name>` |
+| 6 | Deploy an application | `oc new-app --image=<image> --name=<name>` |
+| 7 | Check pod status | `oc get pods` |
+| 8 | Overview of all resources in the project | `oc get all` |
+| 9 | Describe the project | `oc describe project <name>` |
+| 10 | Delete the project | `oc delete project <name>` |
+
+---
+
+# Examples with sample output
+
+> The output below is made up but realistic, so names, URLs, IPs and ages will differ in your cluster.
+
+---
+
+## 1. Log in as a user: `oc login`
+
+```bash
+oc login -u developer -p developer https://api.crc.testing:6443
+```
+```
+Login successful.
+
+You don't have any projects. You can try to create a new project, by running
+
+    oc new-project <projectname>
+```
+
+---
+
+## 2. Create a new project: `oc new-project`
+
+```bash
+oc new-project my-demo-project
+```
+```
+Now using project "my-demo-project" on server "https://api.crc.testing:6443".
+
+You can add applications to this project with the 'new-app' command. For example, try:
+
+    oc new-app rails-postgresql-example
+
+to build a new example application in Ruby. Or use kubectl to deploy a simple Kubernetes application:
+
+    kubectl create deployment hello-node --image=registry.k8s.io/e2e-test-images/agnhost:2.43 -- /agnhost serve-hostname
+```
+
+With a display name and a description:
+```bash
+oc new-project my-demo-project \
+  --display-name="My Demo Project" \
+  --description="Demo project for the EX280 course"
+```
+
+> Project names must be lowercase and can only contain letters, numbers and hyphens. So "My Demo Project" becomes `my-demo-project`, and the readable name goes in `--display-name`.
+
+Trying to use a name that's already taken:
+```bash
+oc new-project my-demo-project
+```
+```
+Error from server (AlreadyExists): project.project.openshift.io "my-demo-project" already exists
+```
+
+---
+
+## 3. Show the current project: `oc project`
+
+```bash
+oc project
+```
+```
+Using project "my-demo-project" on server "https://api.crc.testing:6443".
+```
+
+Print only the name:
+```bash
+oc project -q
+```
+```
+my-demo-project
+```
+
+---
+
+## 4. List all projects: `oc projects` / `oc get projects`
+
+```bash
+oc projects
+```
+```
+You have one project on this server: "my-demo-project".
+
+Using project "my-demo-project" on server "https://api.crc.testing:6443".
+```
+
+```bash
+oc get projects
+```
+```
+NAME              DISPLAY NAME      STATUS
+my-demo-project   My Demo Project   Active
+```
+
+---
+
+## 5. Switch to another project: `oc project <name>`
+
+```bash
+oc project default
+```
+```
+Now using project "default" on server "https://api.crc.testing:6443".
+```
+
+---
+
+## 6. Deploy an application: `oc new-app`
+
+```bash
+oc new-app --image=docker.io/openshift/hello-openshift --name=myapp
+```
+```
+--> Found container image 7af3297 (7 years old) from docker.io for "docker.io/openshift/hello-openshift"
+
+    * An image stream tag will be created as "myapp:latest" that will track this image
+
+--> Creating resources ...
+    imagestream.image.openshift.io "myapp" created
+    deployment.apps "myapp" created
+    service "myapp" created
+--> Success
+    Application is not exposed. You can expose services to the outside world by executing one or more of the commands below:
+     'oc expose service/myapp'
+    Run 'oc status' to view your app.
+```
+
+---
+
+## 7. Check pod status: `oc get pods`
+
+Right after deploying:
+```bash
+oc get pods
+```
+```
+NAME                     READY   STATUS              RESTARTS   AGE
+myapp-6d4b8c9f7d-x2vkq   0/1     ContainerCreating   0          5s
+```
+
+A little later:
+```bash
+oc get pods
+```
+```
+NAME                     READY   STATUS    RESTARTS   AGE
+myapp-6d4b8c9f7d-x2vkq   1/1     Running   0          40s
+```
+
+Watch the pods until they are running (press Ctrl+C to stop):
+```bash
+oc get pods -w
+```
+
+---
+
+## 8. Overview of all resources: `oc get all`
+
+```bash
+oc get all
+```
+```
+NAME                         READY   STATUS    RESTARTS   AGE
+pod/myapp-6d4b8c9f7d-x2vkq   1/1     Running   0          2m
+
+NAME            TYPE        CLUSTER-IP     EXTERNAL-IP   PORT(S)             AGE
+service/myapp   ClusterIP   10.217.4.183   <none>        8080/TCP,8888/TCP   2m
+
+NAME                    READY   UP-TO-DATE   AVAILABLE   AGE
+deployment.apps/myapp   1/1     1            1           2m
+
+NAME                               DESIRED   CURRENT   READY   AGE
+replicaset.apps/myapp-6d4b8c9f7d   1         1         1       2m
+
+NAME                                   IMAGE REPOSITORY                                                     TAGS     UPDATED
+imagestream.image.openshift.io/myapp   default-route-openshift-image-registry.apps-crc.testing/my-demo-project/myapp   latest   2 minutes ago
+```
+
+> `oc get all` doesn't really show *all* resource types. For example, config maps, secrets, routes (in some versions) and PVCs are missing. To include them, list them yourself:
+> ```bash
+> oc get all,configmaps,secrets,pvc,routes
+> ```
+
+---
+
+## 9. Describe the project: `oc describe project`
+
+```bash
+oc describe project my-demo-project
+```
+```
+Name:           my-demo-project
+Created:        5 minutes ago
+Labels:         kubernetes.io/metadata.name=my-demo-project
+                pod-security.kubernetes.io/audit=restricted
+                pod-security.kubernetes.io/warn=restricted
+Annotations:    openshift.io/description=Demo project for the EX280 course
+                openshift.io/display-name=My Demo Project
+                openshift.io/requester=developer
+                openshift.io/sa.scc.mcs=s0:c26,c15
+                openshift.io/sa.scc.supplemental-groups=1000680000/10000
+                openshift.io/sa.scc.uid-range=1000680000/10000
+Display Name:   My Demo Project
+Description:    Demo project for the EX280 course
+Status:         Active
+Node Selector:  <none>
+Quota:          <none>
+Resource limits: <none>
+```
+
+What to look for:
+- **openshift.io/requester:** who created the project
+- **sa.scc.uid-range:** the range of user IDs that pods in this project run as
+- **Quota and Resource limits:** any resource restrictions on the project
+
+---
+
+## 10. Delete the project: `oc delete project`
+
+```bash
+oc delete project my-demo-project
+```
+```
+project.project.openshift.io "my-demo-project" deleted
+```
+
+Deletion runs in the background, so the project may show as `Terminating` for a short while:
+```bash
+oc get projects
+```
+```
+NAME              DISPLAY NAME      STATUS
+my-demo-project   My Demo Project   Terminating
+```
+
+Check that it's gone:
+```bash
+oc projects
+```
+```
+You are not a member of any projects. You can request a project to be created with the 'new-project' command.
+```
+
+> The message "not a member of any projects" appears because you are logged in as `developer`, who only sees their own projects. As `kubeadmin`, you would see all the projects in the cluster. (The transcript says "cube admin", which means `kubeadmin`.)
+
+---
+
+## Web console (no commands)
+
+**Create a project**
+1. Log in to the web console as `developer`.
+2. Open the **Project** drop-down (or **Home → Projects**) and click **Create Project**.
+3. Enter a **Name** (for example `my-demo-project`) and, if you like, a **Display name** and **Description**.
+4. Click **Create**.
+
+**Delete a project**
+1. Open the project (**Home → Projects → my-demo-project**).
+2. Click **Actions → Delete Project**.
+3. Type the project name to confirm, then click **Delete**.
+
+---
+
+### Exam tip
+
+`oc new-project` switches you to the new project straight away. Before you run any other command, check where you are with `oc project`, or add `-n <project>` to the command, so you don't create resources in the wrong namespace.
