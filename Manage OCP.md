@@ -2217,3 +2217,466 @@ oc get nodes                 # are all nodes Ready?
 oc get clusteroperators      # is anything Degraded or not Available?
 oc get pods -A | grep -vE 'Running|Completed'   # are any pods failing?
 ```
+
+# Viewing Logs in OpenShift
+
+## Summary
+
+This lesson covers how to use logs to troubleshoot applications and nodes:
+
+- **`oc logs`** gets logs for pods, deployments, build configs and deployment configs.
+  - `-f` follows the log in real time.
+  - `--tail=<n>` shows only the last *n* lines.
+  - `--version=<n>` shows the logs of a specific build or deployment version.
+  - `-c <container>` picks one container in a pod.
+  - `oc logs -h` shows all the options.
+- **`oc adm node-logs`** (cluster admin only) shows the logs of system services on a node. Filter by role with `--role=master` or by service with `-u kubelet`.
+- **`oc describe pod`** shows the pod's details, its container names and its **events**, which is often the first clue to a problem.
+- **Practical scenario:** Deploying the standard `nginx` image fails with `CrashLoopBackOff`. OpenShift runs containers as a **random non-root user**, and nginx tries to write to directories that need root. `oc logs` shows the `Permission denied` errors. To fix it, use an image that doesn't need root (such as `nginx-unprivileged`) or give the pod extra privileges (covered in a later lesson).
+- **Web console:** Project → **Inventory → Pods** → pod → **Logs** tab. Here you can switch between containers and download the log.
+
+---
+
+## Command list
+
+| # | Purpose | Command |
+|---|---|---|
+| 1 | Help for `oc logs` | `oc logs -h` |
+| 2 | Follow the logs of the latest build | `oc logs -f bc/<buildconfig>` |
+| 3 | Logs of a specific build version | `oc logs --version=<n> bc/<buildconfig>` |
+| 4 | Follow the logs of the latest deployment | `oc logs -f dc/<deploymentconfig>` / `oc logs -f deployment/<name>` |
+| 5 | Logs of a specific deployment version | `oc logs --version=<n> dc/<deploymentconfig>` |
+| 6 | Follow the logs of a pod | `oc logs -f <pod>` |
+| 7 | Last lines of a pod log | `oc logs <pod> --tail=10` |
+| 8 | Logs of a specific container | `oc logs <pod> -c <container>` |
+| 9 | Logs of the previous (crashed) container | `oc logs <pod> --previous` |
+| 10 | Node system logs | `oc adm node-logs <node>` |
+| 11 | Node logs of master nodes only | `oc adm node-logs --role=master` |
+| 12 | Node logs of one service | `oc adm node-logs <node> -u kubelet` |
+| 13 | Pod details and events | `oc describe pod <pod>` |
+
+---
+
+# Examples with sample output
+
+> The output below is made up but realistic, so names, timestamps and versions will differ in your cluster.
+
+---
+
+## 1. Help: `oc logs -h`
+
+```bash
+oc logs -h
+```
+```
+Print the logs for a container in a pod.
+
+ If the pod has only one container, the container name is optional.
+
+Examples:
+  # Start streaming the logs of the most recent build of the openldap build config
+  oc logs -f bc/openldap
+
+  # Start streaming the logs of the latest deployment of the mysql deployment config
+  oc logs -f dc/mysql
+
+  # Get the logs of the first deployment for the mysql deployment config
+  oc logs --version=1 dc/mysql
+
+  # Return a snapshot of ruby-container logs from pod backend
+  oc logs backend -c ruby-container
+
+Options:
+    -c, --container='':
+    -f, --follow=false:
+    -p, --previous=false:
+    --since=0s:
+    --tail=-1:
+    --timestamps=false:
+    --version=0:
+...
+```
+
+---
+
+## 2. Follow the logs of the latest build: `oc logs -f bc/<name>`
+
+```bash
+oc logs -f bc/first-app
+```
+```
+Cloning "https://github.com/example/first-app.git" ...
+	Commit:	3f9a2c1 (Update server.js)
+	Author:	Jane Doe <jane@example.com>
+Caching blobs under "/var/cache/blobs".
+Getting image source signatures
+Copying blob sha256:a1b2c3...
+STEP 1/9: FROM image-registry.openshift-image-registry.svc:5000/openshift/nodejs@sha256:...
+...
+---> Installing application source ...
+---> Installing all dependencies
+added 57 packages in 3s
+...
+Successfully pushed image-registry.openshift-image-registry.svc:5000/my-project/first-app@sha256:7c3e9a1f...
+Push successful
+```
+
+---
+
+## 3. Logs of a specific build version: `oc logs --version=<n> bc/<name>`
+
+```bash
+oc get builds
+```
+```
+NAME          TYPE     FROM          STATUS     STARTED       DURATION
+first-app-1   Source   Git@3f9a2c1   Complete   3 days ago    1m12s
+first-app-2   Source   Git@8b7d4e2   Failed     2 hours ago   24s
+```
+
+```bash
+oc logs --version=2 bc/first-app
+```
+```
+Cloning "https://github.com/example/first-app.git" ...
+	Commit:	8b7d4e2 (Add new dependency)
+...
+npm ERR! 404 Not Found - GET https://registry.npmjs.org/non-existing-package
+error: build error: error building at STEP "RUN /usr/libexec/s2i/assemble": exit status 1
+```
+
+This does the same thing:
+```bash
+oc logs build/first-app-2
+```
+
+---
+
+## 4. Follow the logs of the latest deployment: `oc logs -f dc/<name>` or `deployment/<name>`
+
+For a **DeploymentConfig**:
+```bash
+oc logs -f dc/mysql
+```
+```
+2026-12-21T16:02:11.123456Z 0 [System] [MY-010116] [Server] /usr/libexec/mysqld (mysqld 8.0.36) starting as process 1
+2026-12-21T16:02:12.456789Z 1 [System] [MY-013576] [InnoDB] InnoDB initialization has started.
+2026-12-21T16:02:14.789012Z 0 [System] [MY-010931] [Server] /usr/libexec/mysqld: ready for connections. Version: '8.0.36'  port: 3306
+```
+
+For a **Deployment** (what `oc new-app` creates in OpenShift 4.x):
+```bash
+oc logs -f deployment/first-app
+```
+```
+Found 2 pods, using pod/first-app-7d9f8c6b5-4xk2p
+Server listening on port 8080
+GET / 200 3.214 ms - 512
+```
+
+> DeploymentConfigs (`dc`) are **deprecated since OpenShift 4.14**. Newer apps use Deployments. `--version` only works with `dc` and `bc`.
+
+---
+
+## 5. Logs of a specific deployment version: `oc logs --version=<n> dc/<name>`
+
+```bash
+oc rollout history dc/mysql
+```
+```
+deploymentconfigs "mysql"
+REVISION	STATUS		CAUSE
+1		Complete	config change
+2		Complete	config change
+```
+
+```bash
+oc logs --version=1 dc/mysql
+```
+```
+--> Scaling mysql-1 to 1
+--> Success
+```
+
+---
+
+## 6. Follow the logs of a pod: `oc logs -f <pod>`
+
+```bash
+oc logs -f first-app-7d9f8c6b5-4xk2p
+```
+```
+Server listening on port 8080
+GET / 200 3.214 ms - 512
+GET /health 200 0.812 ms - 2
+GET /health 200 0.790 ms - 2
+...
+```
+*(press Ctrl+C to stop following)*
+
+With timestamps:
+```bash
+oc logs -f first-app-7d9f8c6b5-4xk2p --timestamps
+```
+```
+2026-12-21T16:05:01.112233Z Server listening on port 8080
+2026-12-21T16:05:12.445566Z GET / 200 3.214 ms - 512
+```
+
+---
+
+## 7. Last lines of a pod log: `oc logs --tail=<n>`
+
+```bash
+oc logs first-app-7d9f8c6b5-4xk2p --tail=10
+```
+```
+GET /health 200 0.801 ms - 2
+GET /health 200 0.799 ms - 2
+GET /api/items 200 12.442 ms - 1834
+...
+```
+
+Only the logs from the last 5 minutes:
+```bash
+oc logs first-app-7d9f8c6b5-4xk2p --since=5m
+```
+
+---
+
+## 8. Logs of a specific container: `oc logs <pod> -c <container>`
+
+```bash
+oc logs log-demo-5f7c9b8d6-zt4wq -c log-demo
+```
+```
+/docker-entrypoint.sh: /docker-entrypoint.d/ is not empty, will attempt to perform configuration
+/docker-entrypoint.sh: Launching /docker-entrypoint.d/10-listen-on-ipv6-by-default.sh
+10-listen-on-ipv6-by-default.sh: info: can not modify /etc/nginx/conf.d/default.conf (read-only file system?)
+/docker-entrypoint.sh: Configuration complete; ready for start up
+2026/12/21 16:10:02 [emerg] 1#1: mkdir() "/var/cache/nginx/client_temp" failed (13: Permission denied)
+nginx: [emerg] mkdir() "/var/cache/nginx/client_temp" failed (13: Permission denied)
+```
+
+All containers in the pod:
+```bash
+oc logs log-demo-5f7c9b8d6-zt4wq --all-containers
+```
+
+---
+
+## 9. Logs of the previous (crashed) container: `oc logs --previous`
+
+When a container keeps restarting, the current one may not have logged anything yet. The previous one has:
+```bash
+oc logs log-demo-5f7c9b8d6-zt4wq --previous
+```
+```
+2026/12/21 16:09:31 [emerg] 1#1: mkdir() "/var/cache/nginx/client_temp" failed (13: Permission denied)
+nginx: [emerg] mkdir() "/var/cache/nginx/client_temp" failed (13: Permission denied)
+```
+
+---
+
+## 10. Node system logs: `oc adm node-logs <node>`
+
+```bash
+oc get nodes
+```
+```
+NAME   STATUS   ROLES                         AGE   VERSION
+crc    Ready    control-plane,master,worker   45d   v1.29.5+29c95f3
+```
+
+```bash
+oc adm node-logs crc --tail=5
+```
+```
+Dec 21 16:12:01 crc systemd[1]: Started crio-conmon-4f3a...scope.
+Dec 21 16:12:01 crc kubenswrapper[2345]: I1221 16:12:01.223344    2345 kubelet.go:2431] "SyncLoop (PLEG): event for pod" pod="log-demo/log-demo-5f7c9b8d6-zt4wq"
+Dec 21 16:12:02 crc crio[2101]: time="2026-12-21 16:12:02" level=info msg="Started container" id=4f3a...
+Dec 21 16:12:03 crc kubenswrapper[2345]: E1221 16:12:03.556677    2345 pod_workers.go:1298] "Error syncing pod, skipping" err="failed to \"StartContainer\" for \"log-demo\" with CrashLoopBackOff"
+Dec 21 16:12:05 crc systemd[1]: crio-conmon-4f3a...scope: Deactivated successfully.
+```
+
+> This needs **cluster-admin** rights. As `developer` you get:
+> ```
+> Error from server (Forbidden): nodes "crc" is forbidden: User "developer" cannot get resource "nodes/proxy" ...
+> ```
+
+---
+
+## 11. Node logs of master nodes only: `--role=master`
+
+```bash
+oc adm node-logs --role=master --tail=3
+```
+```
+master-0 Dec 21 16:14:01 master-0 kubenswrapper[2210]: I1221 16:14:01.101010    2210 kubelet_getters.go:182] "Pod status updated" ...
+master-1 Dec 21 16:14:02 master-1 crio[1987]: time="2026-12-21 16:14:02" level=info msg="Checking image status" ...
+master-2 Dec 21 16:14:02 master-2 kubenswrapper[2198]: I1221 16:14:02.303030    2198 prober.go:107] "Probe succeeded" ...
+```
+
+> The transcript says "roll master". The flag is `--role=master`.
+
+---
+
+## 12. Node logs of one service: `-u <unit>`
+
+**Kubelet** logs only:
+```bash
+oc adm node-logs crc -u kubelet --tail=5
+```
+```
+Dec 21 16:15:01 crc kubenswrapper[2345]: I1221 16:15:01.112233    2345 kubelet.go:2431] "SyncLoop (PLEG): event for pod" ...
+Dec 21 16:15:03 crc kubenswrapper[2345]: E1221 16:15:03.445566    2345 pod_workers.go:1298] "Error syncing pod, skipping" err="... CrashLoopBackOff ..."
+...
+```
+
+**CRI-O** (container runtime) logs:
+```bash
+oc adm node-logs crc -u crio --tail=5
+```
+
+Combine with a role:
+```bash
+oc adm node-logs --role=master -u kubelet --since=-10m
+```
+
+---
+
+## 13. Pod details and events: `oc describe pod`
+
+```bash
+oc describe pod log-demo-5f7c9b8d6-zt4wq
+```
+```
+Name:             log-demo-5f7c9b8d6-zt4wq
+Namespace:        log-demo
+Node:             crc/192.168.126.11
+Labels:           deployment=log-demo
+Status:           Running
+IP:               10.217.0.87
+Containers:
+  log-demo:
+    Image:          nginx
+    Port:           80/TCP
+    State:          Waiting
+      Reason:       CrashLoopBackOff
+    Last State:     Terminated
+      Reason:       Error
+      Exit Code:    1
+    Ready:          False
+    Restart Count:  5
+Events:
+  Type     Reason     Age                From               Message
+  ----     ------     ----               ----               -------
+  Normal   Scheduled  4m                 default-scheduler  Successfully assigned log-demo/log-demo-5f7c9b8d6-zt4wq to crc
+  Normal   Pulled     4m                 kubelet            Successfully pulled image "nginx" in 3.2s
+  Normal   Created    2m (x5 over 4m)    kubelet            Created container log-demo
+  Normal   Started    2m (x5 over 4m)    kubelet            Started container log-demo
+  Warning  BackOff    30s (x15 over 4m)  kubelet            Back-off restarting failed container log-demo in pod log-demo-5f7c9b8d6-zt4wq
+```
+
+What to look for:
+- **Containers:** the container name (here `log-demo`), its **State**, **Exit Code** and **Restart Count**
+- **Events:** what happened and when, for example `BackOff`
+
+> The transcript says that `oc describe` includes the logs. That's not quite right: it shows the **events** and container status, not the application logs. For the logs, use `oc logs`.
+
+---
+
+## Practical scenario: nginx in `CrashLoopBackOff`
+
+```bash
+# 1. Log in as developer and create the project
+oc login -u developer -p developer https://api.crc.testing:6443
+oc new-project log-demo
+```
+```
+Now using project "log-demo" on server "https://api.crc.testing:6443".
+```
+
+```bash
+# 2. Deploy nginx (the standard image expects root)
+oc new-app --name=log-demo --image=docker.io/library/nginx
+```
+```
+--> Found container image 3b25b68 (2 weeks old) from docker.io for "docker.io/library/nginx"
+...
+    deployment.apps "log-demo" created
+    service "log-demo" created
+--> Success
+```
+
+```bash
+# 3. Check the pod
+oc get pods
+```
+```
+NAME                       READY   STATUS             RESTARTS      AGE
+log-demo-5f7c9b8d6-zt4wq   0/1     CrashLoopBackOff   4 (30s ago)   2m
+```
+
+```bash
+# 4. Check the logs
+oc logs log-demo-5f7c9b8d6-zt4wq
+```
+```
+nginx: [emerg] mkdir() "/var/cache/nginx/client_temp" failed (13: Permission denied)
+```
+
+```bash
+# 5. Find the container name, then get its logs
+oc describe pod log-demo-5f7c9b8d6-zt4wq | grep -A1 '^Containers:'
+```
+```
+Containers:
+  log-demo:
+```
+```bash
+oc logs log-demo-5f7c9b8d6-zt4wq -c log-demo
+```
+
+**Cause:** OpenShift runs the container as a random, non-root user ID (from the project's `sa.scc.uid-range`), so nginx can't write to `/var/cache/nginx`.
+
+**Possible fixes** (covered in later lessons):
+
+Option A uses an image that doesn't need root and works with the default security settings:
+```bash
+oc set image deployment/log-demo log-demo=docker.io/nginxinc/nginx-unprivileged
+```
+```
+deployment.apps/log-demo image updated
+```
+
+Option B (as cluster admin) lets the service account run as any user ID:
+```bash
+oc create sa nginx-sa
+oc adm policy add-scc-to-user anyuid -z nginx-sa
+oc set serviceaccount deployment/log-demo nginx-sa
+```
+
+---
+
+## Web console (no commands)
+
+1. Log in as **developer** and open the **log-demo** project.
+2. Go to **Inventory → Pods** (or **Workloads → Pods**) and click the pod.
+3. Open the **Logs** tab, where you can:
+   - read and filter the log
+   - switch containers with the container drop-down (if the pod has more than one)
+   - click **Download** to save the log
+
+The **Events** tab on the same page shows the same events as `oc describe pod`.
+
+---
+
+### Exam tip
+
+The standard troubleshooting order for a failing pod:
+```bash
+oc get pods                       # what's the status? (CrashLoopBackOff, ImagePullBackOff, Pending...)
+oc describe pod <pod>             # what do the events say?
+oc logs <pod> [--previous]        # what does the application say?
+```
