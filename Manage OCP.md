@@ -1817,3 +1817,403 @@ You are not a member of any projects. You can request a project to be created wi
 ### Exam tip
 
 `oc new-project` switches you to the new project straight away. Before you run any other command, check where you are with `oc project`, or add `-n <project>` to the command, so you don't create resources in the wrong namespace.
+
+# Examining Resources and Cluster Status in OpenShift
+
+## Summary
+
+This lesson covers how to check the resources in your cluster and its overall health:
+
+- **Examine resources:** Use `oc get` and `oc describe` for any resource type (deployments, services, routes and so on).
+  - Add `-n <namespace>` to look in another namespace.
+  - Add `--all-namespaces` (`-A`) to look across the whole cluster.
+- **Cluster status:**
+  - `oc status` gives an overview of the current project.
+  - `oc get nodes` shows each node's status, roles, age and version.
+  - `oc get componentstatuses` shows the health of control plane components (scheduler, etcd, controller manager).
+- **`oc adm`, the admin "Swiss Army knife":**
+  - `oc adm top nodes` shows CPU and memory per node, and can be sorted with `--sort-by=cpu`.
+  - `oc adm top pods` shows usage per pod, filtered by namespace or label.
+  - These need the monitoring stack, which is **not installed on OpenShift Local**.
+- **Web console dashboard (Home → Overview, as kubeadmin):**
+  - **Details:** cluster ID, provider and version
+  - **Inventory:** nodes, pods, storage classes and PVCs
+  - **Status:** control plane and operators, including degraded ones
+  - **Utilization:** usage over time, linked to Prometheus
+  - **Activity:** recent events and alerts. You can pause the feed.
+
+---
+
+## Command list
+
+| # | Purpose | Command |
+|---|---|---|
+| 1 | Log in as cluster admin | `oc login -u kubeadmin -p <password> <api-url>` |
+| 2 | List resources in the current namespace | `oc get deployments` |
+| 3 | List resources in another namespace | `oc get pods -n <namespace>` |
+| 4 | List resources in all namespaces | `oc get pods --all-namespaces` / `oc get pods -A` |
+| 5 | Describe a resource | `oc describe <resource> <name>` |
+| 6 | Overview of the current project | `oc status` |
+| 7 | List cluster nodes | `oc get nodes` |
+| 8 | Health of control plane components | `oc get componentstatuses` |
+| 9 | Node CPU and memory usage | `oc adm top nodes` |
+| 10 | Node usage sorted by CPU | `oc adm top nodes --sort-by=cpu` |
+| 11 | Pod usage in all namespaces | `oc adm top pods -A` |
+| 12 | Pod usage in one namespace or by label | `oc adm top pods -n <namespace>` / `oc adm top pods -l <key>=<value>` |
+
+---
+
+# Examples with sample output
+
+> The output below is made up but realistic, so names, versions and numbers will differ in your cluster.
+
+---
+
+## 1. Log in as cluster admin: `oc login -u kubeadmin`
+
+```bash
+oc login -u kubeadmin -p <password> https://api.crc.testing:6443
+```
+```
+Login successful.
+
+You have access to 67 projects, the list has been suppressed. You can list all projects with 'oc projects'
+
+Using project "default".
+```
+
+```bash
+oc whoami
+```
+```
+kube:admin
+```
+
+> The transcript says "cube admin", which means the `kubeadmin` user. On OpenShift Local, you can see its password with `crc console --credentials`.
+
+---
+
+## 2. List resources in the current namespace: `oc get deployments`
+
+```bash
+oc get deployments
+```
+```
+No resources found in default namespace.
+```
+
+In a project with an app:
+```bash
+oc get deployments -n my-project
+```
+```
+NAME        READY   UP-TO-DATE   AVAILABLE   AGE
+first-app   2/2     2            2           3d
+```
+
+Other resource types work the same way:
+```bash
+oc get services
+oc get routes
+```
+
+---
+
+## 3. List resources in another namespace: `oc get pods -n <namespace>`
+
+```bash
+oc get pods -n openshift-apiserver
+```
+```
+NAME                         READY   STATUS    RESTARTS   AGE
+apiserver-6f9b7c8d4c-hx7lm   2/2     Running   0          12d
+```
+
+---
+
+## 4. List resources in all namespaces: `oc get pods -A`
+
+```bash
+oc get pods --all-namespaces
+```
+```
+NAMESPACE                                  NAME                                        READY   STATUS      RESTARTS   AGE
+openshift-apiserver                        apiserver-6f9b7c8d4c-hx7lm                  2/2     Running     0          12d
+openshift-authentication                   oauth-openshift-5c7d8b9f6-q2wzr             1/1     Running     0          12d
+openshift-console                          console-7b9d6f8c5-k4mnp                     1/1     Running     0          12d
+openshift-dns                              dns-default-t8xvb                           2/2     Running     0          12d
+openshift-etcd                             etcd-crc                                    4/4     Running     0          12d
+openshift-image-registry                   image-registry-6c8f9d7b5-r2plk              1/1     Running     0          12d
+openshift-ingress                          router-default-5f8c9d7b6-z9wqs              1/1     Running     0          12d
+openshift-kube-apiserver                   kube-apiserver-crc                          5/5     Running     0          12d
+...
+```
+
+The short form is `-A`. You can combine it with a filter, for example to find pods that are not running:
+```bash
+oc get pods -A --field-selector status.phase!=Running
+```
+```
+NAMESPACE                  NAME                                  READY   STATUS      RESTARTS   AGE
+openshift-kube-apiserver   installer-9-crc                       0/1     Completed   0          12d
+openshift-etcd             revision-pruner-6-crc                 0/1     Completed   0          12d
+```
+
+---
+
+## 5. Describe a resource: `oc describe`
+
+```bash
+oc describe pod apiserver-6f9b7c8d4c-hx7lm -n openshift-apiserver
+```
+```
+Name:                 apiserver-6f9b7c8d4c-hx7lm
+Namespace:            openshift-apiserver
+Priority Class Name:  system-node-critical
+Node:                 crc/192.168.126.11
+Status:               Running
+IP:                   10.217.0.41
+Containers:
+  openshift-apiserver:
+    Image:          quay.io/openshift-release-dev/ocp-v4.0-art-dev@sha256:...
+    State:          Running
+    Ready:          True
+    Restart Count:  0
+...
+Events:               <none>
+```
+
+---
+
+## 6. Overview of the current project: `oc status`
+
+```bash
+oc status -n my-project
+```
+```
+In project my-project on server https://api.crc.testing:6443
+
+svc/first-app - 10.217.4.120:8080
+  deployment/first-app deploys istag/first-app:latest
+    deployment #2 running for 3 days - 2 pods
+
+1 info identified, use 'oc status --suggest' to see details.
+```
+
+Show suggestions and warnings:
+```bash
+oc status --suggest
+```
+```
+...
+Info:
+  * deployment/first-app has no liveness probe to verify pods are still running.
+    try: oc set probe deployment/first-app --liveness ...
+```
+
+---
+
+## 7. List cluster nodes: `oc get nodes`
+
+```bash
+oc get nodes
+```
+```
+NAME   STATUS   ROLES                         AGE   VERSION
+crc    Ready    control-plane,master,worker   45d   v1.29.5+29c95f3
+```
+
+On a full cluster:
+```
+NAME       STATUS   ROLES                  AGE   VERSION
+master-0   Ready    control-plane,master   90d   v1.29.5+29c95f3
+master-1   Ready    control-plane,master   90d   v1.29.5+29c95f3
+master-2   Ready    control-plane,master   90d   v1.29.5+29c95f3
+worker-0   Ready    worker                 90d   v1.29.5+29c95f3
+worker-1   Ready    worker                 90d   v1.29.5+29c95f3
+```
+
+With more detail (IP addresses, OS, container runtime):
+```bash
+oc get nodes -o wide
+```
+```
+NAME   STATUS   ROLES                         AGE   VERSION           INTERNAL-IP      EXTERNAL-IP   OS-IMAGE                                                KERNEL-VERSION                 CONTAINER-RUNTIME
+crc    Ready    control-plane,master,worker   45d   v1.29.5+29c95f3   192.168.126.11   <none>        Red Hat Enterprise Linux CoreOS 416.94.202406172220-0   5.14.0-427.22.1.el9_4.x86_64   cri-o://1.29.5-5.rhaos4.16.git7032128.el9
+```
+
+```bash
+oc describe node crc
+```
+*(shows capacity, allocatable resources, conditions such as MemoryPressure and DiskPressure, and the pods running on the node)*
+
+---
+
+## 8. Health of control plane components: `oc get componentstatuses`
+
+```bash
+oc get componentstatuses
+```
+```
+Warning: v1 ComponentStatus is deprecated in v1.19+
+NAME                 STATUS    MESSAGE   ERROR
+controller-manager   Healthy   ok
+scheduler            Healthy   ok
+etcd-0               Healthy   ok
+```
+
+The short form is `oc get cs`.
+
+> ⚠️ `componentstatuses` is **deprecated** and may not give reliable results on OpenShift 4. The OpenShift way to check control plane health is through the **cluster operators**:
+> ```bash
+> oc get clusteroperators
+> ```
+> ```
+> NAME                     VERSION   AVAILABLE   PROGRESSING   DEGRADED   SINCE
+> authentication           4.16.0    True        False         False      12d
+> console                  4.16.0    True        False         False      12d
+> etcd                     4.16.0    True        False         False      45d
+> kube-apiserver           4.16.0    True        False         False      45d
+> kube-controller-manager  4.16.0    True        False         False      45d
+> kube-scheduler           4.16.0    True        False         False      45d
+> ...
+> ```
+> ```bash
+> oc get clusterversion
+> ```
+> ```
+> NAME      VERSION   AVAILABLE   PROGRESSING   SINCE   STATUS
+> version   4.16.0    True        False         45d     Cluster version is 4.16.0
+> ```
+
+---
+
+## 9. Node CPU and memory usage: `oc adm top nodes`
+
+```bash
+oc adm top nodes
+```
+```
+NAME       CPU(cores)   CPU%   MEMORY(bytes)   MEMORY%
+master-0   812m         23%    9876Mi          65%
+worker-0   1204m        34%    7123Mi          47%
+worker-1   976m         27%    6542Mi          43%
+```
+
+On OpenShift Local, where monitoring is not installed:
+```
+error: metrics not available yet
+```
+
+---
+
+## 10. Node usage sorted by CPU: `oc adm top nodes --sort-by=cpu`
+
+```bash
+oc adm top nodes --sort-by=cpu
+```
+```
+NAME       CPU(cores)   CPU%   MEMORY(bytes)   MEMORY%
+worker-0   1204m        34%    7123Mi          47%
+worker-1   976m         27%    6542Mi          43%
+master-0   812m         23%    9876Mi          65%
+```
+
+Sort by memory:
+```bash
+oc adm top nodes --sort-by=memory
+```
+
+---
+
+## 11. Pod usage in all namespaces: `oc adm top pods -A`
+
+```bash
+oc adm top pods -A
+```
+```
+NAMESPACE                  NAME                                CPU(cores)   MEMORY(bytes)
+openshift-apiserver        apiserver-6f9b7c8d4c-hx7lm          45m          312Mi
+openshift-etcd             etcd-crc                            98m          487Mi
+openshift-kube-apiserver   kube-apiserver-crc                  210m         1342Mi
+openshift-monitoring       prometheus-k8s-0                    120m         1105Mi
+my-project                 first-app-7d9f8c6b5-4xk2p           2m           38Mi
+...
+```
+
+> Without `-A`, `oc adm top pods` only shows pods in the **current** namespace.
+
+Find the pods that use the most memory:
+```bash
+oc adm top pods -A --sort-by=memory | head -n 6
+```
+
+---
+
+## 12. Pod usage in one namespace or by label
+
+By namespace:
+```bash
+oc adm top pods -n my-project
+```
+```
+NAME                        CPU(cores)   MEMORY(bytes)
+first-app-7d9f8c6b5-4xk2p   2m           38Mi
+first-app-7d9f8c6b5-9tqzm   1m           36Mi
+```
+
+By label:
+```bash
+oc adm top pods -n my-project -l deployment=first-app
+```
+```
+NAME                        CPU(cores)   MEMORY(bytes)
+first-app-7d9f8c6b5-4xk2p   2m           38Mi
+first-app-7d9f8c6b5-9tqzm   1m           36Mi
+```
+
+Per container:
+```bash
+oc adm top pods -n my-project --containers
+```
+```
+POD                         NAME        CPU(cores)   MEMORY(bytes)
+first-app-7d9f8c6b5-4xk2p   first-app   2m           38Mi
+```
+
+---
+
+## Web console dashboard (no commands)
+
+Log in as **kubeadmin** and go to **Home → Overview**.
+
+| Section | What it shows |
+|---|---|
+| **Details** | Cluster ID, infrastructure provider and OpenShift version |
+| **Cluster inventory** | Number of nodes, pods, storage classes and PVCs |
+| **Status** | Health of the control plane and operators (for example, degraded operators) |
+| **Cluster utilization** | CPU, memory, file system and network usage over time. Links to Prometheus, which is not available on OpenShift Local |
+| **Activity** | Live feed of recent events and alerts. You can pause it, or open **Home → Events** for the full list |
+
+The CLI equivalent of the activity feed:
+```bash
+oc get events -A --sort-by=.lastTimestamp | tail -n 10
+```
+```
+NAMESPACE    LAST SEEN   TYPE     REASON              OBJECT                          MESSAGE
+my-project   2m          Normal   Scheduled           pod/first-app-7d9f8c6b5-r8vnc   Successfully assigned my-project/first-app-7d9f8c6b5-r8vnc to crc
+my-project   2m          Normal   Pulled              pod/first-app-7d9f8c6b5-r8vnc   Container image "..." already present on machine
+my-project   2m          Normal   Started             pod/first-app-7d9f8c6b5-r8vnc   Started container first-app
+...
+```
+
+---
+
+### Exam tip
+
+For a quick cluster health check, run these three commands:
+```bash
+oc get nodes                 # are all nodes Ready?
+oc get clusteroperators      # is anything Degraded or not Available?
+oc get pods -A | grep -vE 'Running|Completed'   # are any pods failing?
+```
