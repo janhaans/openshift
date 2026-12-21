@@ -3154,3 +3154,536 @@ oc get nodes                          # are all nodes Ready?
 oc adm top nodes                      # is any node overloaded?
 oc get pods -A | grep -vE 'Running|Completed'   # are any pods failing?
 ```
+
+# Troubleshooting Container, Pod and Cluster Events and Alerts
+
+## Summary
+
+This lesson covers common problems and how to diagnose them using events, logs and other tools:
+
+**Container issues**
+- **Crashes or failure to start** (bad code, missing dependencies, resource limits): check `oc logs <pod> -c <container>`, then the **Events** section of `oc describe pod`. Pay attention to **exit codes** and error messages.
+- **Image pull failures** (`ErrImagePull` / `ImagePullBackOff`): check the image name, tag and that the registry is reachable.
+- **Hitting resource limits:** a container that reaches its memory limit is killed (`OOMKilled`), and one that reaches its CPU limit is slowed down. Check usage with `oc adm top pods` and adjust the requests and limits.
+
+**Pod issues**
+- **Pending (can't be scheduled):** not enough resources, taints without matching tolerations, or node selector or affinity rules that no node meets. The events in `oc describe pod` give the reason (for example `Insufficient cpu`).
+- **Evicted or terminated repeatedly:** filter the events for the pod and look for `Evicted` or `NodeLost`, then investigate the node.
+- **Stuck in Terminating:** force delete the pod with `--grace-period=0 --force`. Be careful, because this can cause data loss. Find the root cause too.
+
+**Cluster issues**
+- **etcd** (latency, disk I/O, network): check it with `etcdctl endpoint health`.
+- **Network connectivity** (network policies, firewall, network plugin): test from inside a pod with `oc exec` and `curl`, `ping` and similar tools, and review the network policies.
+
+**Demo:** A deployment with the node selector `node-name=crc` stays `Pending` because no node has that label. Adding the label with `oc label node` fixes it. The other option is to remove the node selector.
+
+---
+
+## Command list
+
+| # | Purpose | Command |
+|---|---|---|
+| 1 | Logs of a specific container | `oc logs <pod> -c <container>` |
+| 2 | Pod events, status and exit codes | `oc describe pod <pod>` |
+| 3 | Events in the project (sorted) | `oc get events --sort-by=.lastTimestamp` |
+| 4 | Events for one pod | `oc get events --field-selector involvedObject.name=<pod>` |
+| 5 | Warning events only | `oc get events --field-selector type=Warning` |
+| 6 | Resource usage of pods and containers | `oc adm top pods [--containers]` |
+| 7 | Adjust resource requests and limits | `oc set resources deployment/<name> --requests=... --limits=...` |
+| 8 | Force delete a stuck pod | `oc delete pod <pod> --grace-period=0 --force` |
+| 9 | etcd health | `oc rsh -n openshift-etcd <etcd-pod> etcdctl endpoint health` |
+| 10 | Test connectivity from a pod | `oc exec <pod> -- curl -s <host>:<port>` |
+| 11 | Check network policies | `oc get networkpolicy` / `oc describe networkpolicy <name>` |
+| 12 | Show node labels | `oc get nodes --show-labels` |
+| 13 | Add or remove a node label | `oc label node <node> <key>=<value>` / `oc label node <node> <key>-` |
+| 14 | Set a node selector on a deployment | `oc patch deployment <name> -p '{"spec":{"template":{"spec":{"nodeSelector":{...}}}}}'` |
+
+---
+
+# Examples with sample output
+
+> The output below is made up but realistic, so names, IPs and timestamps will differ in your cluster.
+
+---
+
+## 1. Logs of a specific container: `oc logs -c`
+
+```bash
+oc logs api-5d8f7b6c9-kq2xm -c api
+```
+```
+Starting API server...
+Error: Cannot find module 'express'
+Require stack:
+- /opt/app-root/src/server.js
+    at Module._resolveFilename (node:internal/modules/cjs/loader:1145:15)
+```
+
+Logs of the container before it restarted:
+```bash
+oc logs api-5d8f7b6c9-kq2xm -c api --previous
+```
+
+---
+
+## 2. Pod events, status and exit codes: `oc describe pod`
+
+**Example A: image pull failure**
+```bash
+oc get pods
+```
+```
+NAME                     READY   STATUS             RESTARTS   AGE
+web-7c9d8b6f5-p4xzt      0/1     ImagePullBackOff   0          3m
+```
+
+```bash
+oc describe pod web-7c9d8b6f5-p4xzt
+```
+```
+...
+Containers:
+  web:
+    Image:          quay.io/example/web:v2.0-typo
+    State:          Waiting
+      Reason:       ImagePullBackOff
+...
+Events:
+  Type     Reason     Age                From               Message
+  ----     ------     ----               ----               -------
+  Normal   Scheduled  3m                 default-scheduler  Successfully assigned my-project/web-7c9d8b6f5-p4xzt to worker-0
+  Normal   Pulling    2m (x4 over 3m)    kubelet            Pulling image "quay.io/example/web:v2.0-typo"
+  Warning  Failed     2m (x4 over 3m)    kubelet            Failed to pull image "quay.io/example/web:v2.0-typo": reading manifest v2.0-typo in quay.io/example/web: manifest unknown
+  Warning  Failed     2m (x4 over 3m)    kubelet            Error: ErrImagePull
+  Normal   BackOff    60s (x6 over 3m)   kubelet            Back-off pulling image "quay.io/example/web:v2.0-typo"
+  Warning  Failed     60s (x6 over 3m)   kubelet            Error: ImagePullBackOff
+```
+
+> `manifest unknown` means the tag doesn't exist. Other common messages:
+> - `unauthorized` or `authentication required`: a pull secret is missing
+> - `no such host` or `i/o timeout`: the registry can't be reached
+
+**Example B: container killed for using too much memory**
+```bash
+oc describe pod api-5d8f7b6c9-kq2xm
+```
+```
+Containers:
+  api:
+    State:          Waiting
+      Reason:       CrashLoopBackOff
+    Last State:     Terminated
+      Reason:       OOMKilled
+      Exit Code:    137
+    Restart Count:  6
+    Limits:
+      memory:  128Mi
+    Requests:
+      memory:  64Mi
+```
+
+**Common exit codes**
+
+| Exit code | Meaning |
+|---|---|
+| `0` | Ended normally |
+| `1` | General application error |
+| `126` | Command can't be executed (permissions) |
+| `127` | Command not found |
+| `137` | Killed (SIGKILL), often `OOMKilled` |
+| `143` | Terminated (SIGTERM), for example during a normal shutdown |
+
+---
+
+## 3. Events in the project: `oc get events`
+
+```bash
+oc get events --sort-by=.lastTimestamp
+```
+```
+LAST SEEN   TYPE      REASON             OBJECT                         MESSAGE
+5m          Normal    ScalingReplicaSet  deployment/api                 Scaled up replica set api-5d8f7b6c9 to 1
+5m          Normal    Scheduled          pod/api-5d8f7b6c9-kq2xm        Successfully assigned my-project/api-5d8f7b6c9-kq2xm to worker-0
+4m          Normal    Pulled             pod/api-5d8f7b6c9-kq2xm        Container image "quay.io/example/api:1.0" already present on machine
+2m          Warning   BackOff            pod/api-5d8f7b6c9-kq2xm        Back-off restarting failed container api in pod api-5d8f7b6c9-kq2xm
+```
+
+In all namespaces:
+```bash
+oc get events -A --sort-by=.lastTimestamp | tail -n 20
+```
+
+---
+
+## 4. Events for one pod: `--field-selector involvedObject.name`
+
+```bash
+oc get events --field-selector involvedObject.name=worker-app-6b9c7d8f4-h2kxn
+```
+```
+LAST SEEN   TYPE      REASON     OBJECT                           MESSAGE
+12m         Warning   Evicted    pod/worker-app-6b9c7d8f4-h2kxn   The node was low on resource: memory. Threshold quantity: 100Mi, available: 87Mi. Container worker-app was using 1.2Gi, request is 256Mi.
+12m         Normal    Killing    pod/worker-app-6b9c7d8f4-h2kxn   Stopping container worker-app
+```
+
+Find all evicted pods:
+```bash
+oc get pods -A | grep Evicted
+```
+```
+my-project   worker-app-6b9c7d8f4-h2kxn   0/1     Evicted   0          45m
+```
+
+> `Evicted` with "low on resource" means the **node was under pressure**. Check it with `oc describe node <node>` (look at the Conditions) and `oc adm top nodes`. `NodeLost` means the node became unreachable.
+
+---
+
+## 5. Warning events only: `--field-selector type=Warning`
+
+```bash
+oc get events -A --field-selector type=Warning
+```
+```
+NAMESPACE    LAST SEEN   TYPE      REASON             OBJECT                          MESSAGE
+my-project   2m          Warning   FailedScheduling   pod/batch-job-8c7d6-xk9pq       0/3 nodes are available: 3 Insufficient cpu. preemption: 0/3 nodes are available: 3 No preemption victims found for incoming pod.
+my-project   5m          Warning   BackOff            pod/api-5d8f7b6c9-kq2xm         Back-off restarting failed container api
+my-project   8m          Warning   Failed             pod/web-7c9d8b6f5-p4xzt         Error: ImagePullBackOff
+```
+
+> Alerts from the monitoring stack (such as `KubePodCrashLooping` or `KubeNodeNotReady`) are shown in the web console under **Observe → Alerting**. On OpenShift Local this is not available by default.
+
+---
+
+## 6. Resource usage of pods and containers: `oc adm top pods`
+
+```bash
+oc adm top pods -n my-project
+```
+```
+NAME                         CPU(cores)   MEMORY(bytes)
+api-5d8f7b6c9-kq2xm          480m         126Mi
+web-6f8c9d7b5-tz8wq          12m          45Mi
+```
+
+Per container:
+```bash
+oc adm top pods -n my-project --containers
+```
+```
+POD                     NAME     CPU(cores)   MEMORY(bytes)
+api-5d8f7b6c9-kq2xm     api      480m         126Mi
+web-6f8c9d7b5-tz8wq     web      12m          45Mi
+```
+
+Compare this with the configured limits:
+```bash
+oc get pod api-5d8f7b6c9-kq2xm -o jsonpath='{.spec.containers[*].resources}'
+```
+```
+{"limits":{"cpu":"500m","memory":"128Mi"},"requests":{"cpu":"100m","memory":"64Mi"}}
+```
+
+> Here `api` uses 126Mi of its 128Mi memory limit and 480m of its 500m CPU limit, so it is running into both limits.
+
+---
+
+## 7. Adjust resource requests and limits: `oc set resources`
+
+```bash
+oc set resources deployment/api \
+  --requests=cpu=200m,memory=128Mi \
+  --limits=cpu=1,memory=512Mi
+```
+```
+deployment.apps/api resource requirements updated
+```
+
+Check the change:
+```bash
+oc get deployment api -o jsonpath='{.spec.template.spec.containers[0].resources}'
+```
+```
+{"limits":{"cpu":"1","memory":"512Mi"},"requests":{"cpu":"200m","memory":"128Mi"}}
+```
+
+**Pod stuck in Pending because the CPU request is too high:**
+```bash
+oc describe pod batch-job-8c7d6-xk9pq | grep -A5 Events
+```
+```
+Events:
+  Type     Reason            Age   From               Message
+  ----     ------            ----  ----               -------
+  Warning  FailedScheduling  2m    default-scheduler  0/3 nodes are available: 3 Insufficient cpu. preemption: 0/3 nodes are available: 3 No preemption victims found for incoming pod.
+```
+
+Lower the request (or add nodes):
+```bash
+oc set resources deployment/batch-job --requests=cpu=500m
+```
+
+---
+
+## 8. Force delete a stuck pod: `oc delete pod --force`
+
+```bash
+oc get pods
+```
+```
+NAME                     READY   STATUS        RESTARTS   AGE
+db-0                     1/1     Terminating   0          5d
+```
+
+```bash
+oc delete pod db-0 --grace-period=0 --force
+```
+```
+Warning: Immediate deletion does not wait for confirmation that the running resource has been terminated. The resource may continue to run on the cluster indefinitely.
+pod "db-0" force deleted
+```
+
+> ⚠️ Be careful, especially with **stateful** workloads, because this can cause data loss or two copies running at once. First find the cause with `oc describe pod`, checking for a node that isn't Ready or for **finalizers**:
+> ```bash
+> oc get pod db-0 -o jsonpath='{.metadata.finalizers}'
+> ```
+
+---
+
+## 9. etcd health: `etcdctl endpoint health`
+
+```bash
+oc rsh -n openshift-etcd etcd-crc etcdctl endpoint health
+```
+```
+https://192.168.126.11:2379 is healthy: successfully committed proposal: took = 7.812ms
+```
+
+An unhealthy member:
+```
+https://192.168.10.13:2379 is unhealthy: failed to commit proposal: context deadline exceeded
+Error: unhealthy cluster
+```
+
+Check for slow disks or long latency in the logs:
+```bash
+oc logs -n openshift-etcd etcd-crc -c etcd | grep -E 'took too long|slow fdatasync'
+```
+```
+{"level":"warn","ts":"2026-12-21T17:41:12.345Z","msg":"apply request took too long","took":"412.3ms","expected-duration":"200ms"}
+{"level":"warn","ts":"2026-12-21T17:41:15.678Z","msg":"slow fdatasync","took":"1.204s","expected-duration":"1s"}
+```
+
+> `slow fdatasync` points to slow **disk I/O**, the most common cause of etcd problems.
+
+---
+
+## 10. Test connectivity from a pod: `oc exec`
+
+Find the IP of the target pod or service:
+```bash
+oc get pods -o wide
+oc get svc
+```
+```
+NAME   TYPE        CLUSTER-IP     EXTERNAL-IP   PORT(S)    AGE
+api    ClusterIP   172.30.88.14   <none>        8080/TCP   2d
+```
+
+Test through the service name (DNS):
+```bash
+oc exec web-6f8c9d7b5-tz8wq -- curl -s -o /dev/null -w '%{http_code}\n' http://api:8080/health
+```
+```
+200
+```
+
+A failed connection:
+```bash
+oc exec web-6f8c9d7b5-tz8wq -- curl -s -m 5 http://api:8080/health
+```
+```
+command terminated with exit code 28
+```
+*(exit code 28 means a timeout, often caused by a network policy)*
+
+Test DNS and an external endpoint:
+```bash
+oc exec web-6f8c9d7b5-tz8wq -- getent hosts api.my-project.svc.cluster.local
+```
+```
+172.30.88.14    api.my-project.svc.cluster.local
+```
+```bash
+oc exec web-6f8c9d7b5-tz8wq -- curl -sI https://quay.io | head -n 1
+```
+```
+HTTP/2 200
+```
+
+> Many images don't include `ping`, `traceroute` or `telnet`. In that case, start a temporary debug pod that has the tools:
+> ```bash
+> oc debug deployment/web
+> ```
+> or test from a node:
+> ```bash
+> oc debug node/worker-0
+> ```
+
+---
+
+## 11. Check network policies: `oc get networkpolicy`
+
+```bash
+oc get networkpolicy
+```
+```
+NAME               POD-SELECTOR     AGE
+deny-all           <none>           1h
+allow-from-web     app=api          1h
+```
+
+```bash
+oc describe networkpolicy allow-from-web
+```
+```
+Name:         allow-from-web
+Namespace:    my-project
+Spec:
+  PodSelector:     app=api
+  Allowing ingress traffic:
+    To Port: 8080/TCP
+    From:
+      PodSelector: app=frontend
+  Not affecting egress traffic
+  Policy Types: Ingress
+```
+
+> Traffic is only allowed from pods labeled `app=frontend`. If the `web` pod has the label `app=web`, it is blocked, which explains the timeout in step 10. Check the labels with `oc get pods --show-labels`.
+
+---
+
+## Demo: pod stuck in Pending because of a node selector
+
+### 12. Show node labels: `oc get nodes --show-labels`
+
+```bash
+oc get nodes --show-labels
+```
+```
+NAME   STATUS   ROLES                         AGE   VERSION           LABELS
+crc    Ready    control-plane,master,worker   45d   v1.29.5+29c95f3   beta.kubernetes.io/arch=amd64,kubernetes.io/hostname=crc,kubernetes.io/os=linux,node-role.kubernetes.io/master=,node-role.kubernetes.io/worker=,...
+```
+
+Check for a specific label:
+```bash
+oc get nodes -l node-name=crc
+```
+```
+No resources found
+```
+
+### 14. Set a node selector on a deployment: `oc patch`
+
+```bash
+oc new-project scheduling-demo
+oc new-app --name=selector-demo --image=docker.io/nginxinc/nginx-unprivileged
+```
+```
+...
+    deployment.apps "selector-demo" created
+    service "selector-demo" created
+--> Success
+```
+
+```bash
+oc patch deployment selector-demo \
+  -p '{"spec":{"template":{"spec":{"nodeSelector":{"node-name":"crc"}}}}}'
+```
+```
+deployment.apps/selector-demo patched
+```
+
+Check the pods:
+```bash
+oc get pods
+```
+```
+NAME                             READY   STATUS    RESTARTS   AGE
+selector-demo-7b8c9d6f5-wq2zl    0/1     Pending   0          20s
+```
+
+Find the reason:
+```bash
+oc describe pod selector-demo-7b8c9d6f5-wq2zl
+```
+```
+...
+Node-Selectors:              node-name=crc
+...
+Events:
+  Type     Reason            Age   From               Message
+  ----     ------            ----  ----               -------
+  Warning  FailedScheduling  20s   default-scheduler  0/1 nodes are available: 1 node(s) didn't match Pod's node affinity/selector. preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling.
+```
+
+### 13. Fix it by adding the node label: `oc label node`
+
+```bash
+oc login -u kubeadmin -p <password> https://api.crc.testing:6443
+oc label node crc node-name=crc
+```
+```
+node/crc labeled
+```
+
+```bash
+oc get pods -n scheduling-demo
+```
+```
+NAME                             READY   STATUS    RESTARTS   AGE
+selector-demo-7b8c9d6f5-wq2zl    1/1     Running   0          2m
+```
+
+**Other fix: remove the node selector from the deployment**
+```bash
+oc patch deployment selector-demo --type=json \
+  -p '[{"op":"remove","path":"/spec/template/spec/nodeSelector"}]'
+```
+```
+deployment.apps/selector-demo patched
+```
+
+**Clean up: remove the label from the node again**
+```bash
+oc label node crc node-name-
+```
+```
+node/crc unlabeled
+```
+
+> Labeling nodes needs **cluster-admin** rights. As `developer`, you can only change the deployment.
+
+---
+
+## Common pod states and where to look
+
+| Status | Likely cause | First command |
+|---|---|---|
+| `Pending` | Not enough resources, node selector or affinity, taints, PVC not bound | `oc describe pod` → Events |
+| `ErrImagePull` / `ImagePullBackOff` | Wrong image name or tag, missing pull secret, registry can't be reached | `oc describe pod` → Events |
+| `CrashLoopBackOff` | Application error, missing configuration, permissions | `oc logs <pod> --previous` |
+| `OOMKilled` (exit code 137) | Memory limit too low | `oc describe pod` + `oc adm top pods` |
+| `Evicted` | Node under pressure (memory or disk) | `oc get events` + `oc describe node` |
+| `Terminating` (stuck) | Node not Ready, finalizers, runtime problem | `oc describe pod`; as a last resort `--force` |
+
+---
+
+### Exam tip
+
+For any failing pod, use the same three steps: **status → events → logs**.
+```bash
+oc get pods
+oc describe pod <pod>        # read the Events at the bottom
+oc logs <pod> [--previous]
+```
+If the pod is `Pending`, the answer is almost always in the `FailedScheduling` event.
