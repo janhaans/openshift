@@ -2680,3 +2680,477 @@ oc get pods                       # what's the status? (CrashLoopBackOff, ImageP
 oc describe pod <pod>             # what do the events say?
 oc logs <pod> [--previous]        # what does the application say?
 ```
+
+# Assessing the Health of an OpenShift Cluster
+
+## Summary
+
+This lesson covers the main parts of a cluster to check during a health assessment:
+
+- **Nodes:** These run your containers.
+  - `oc get nodes` shows whether every node is `Ready`.
+  - `oc adm top nodes` shows CPU and memory usage. It needs the metrics server.
+  - `oc describe node` shows the conditions, capacity, allocated resources, running pods and events.
+- **etcd:** The cluster's key-value store, the "brain" holding all configuration and state. A problem here affects the whole cluster.
+  - Check its health with `etcdctl` inside an etcd pod (through `oc rsh`).
+  - Read its logs with `oc logs`.
+  - Establish a performance baseline and set up alerts.
+- **Operators:** They manage the lifecycle of cluster services. `oc get clusteroperators` shows their status:
+  - `PROGRESSING=True` means an update is in progress.
+  - `DEGRADED=True` means there is a problem. Investigate the operator's namespace, pods and logs.
+- **Versions:**
+  - `oc describe clusterversion` shows the cluster version, update history and conditions.
+  - `oc version` shows the client, OpenShift and Kubernetes versions. Keep the client and server versions matched.
+
+---
+
+## Command list
+
+| # | Purpose | Command |
+|---|---|---|
+| 1 | Node overview and status | `oc get nodes` |
+| 2 | Node resource usage | `oc adm top nodes` |
+| 3 | Check that the metrics API is available | `oc get apiservice v1beta1.metrics.k8s.io` |
+| 4 | Node details | `oc describe node <node>` |
+| 5 | Find the etcd pods | `oc get pods -n openshift-etcd -l app=etcd` |
+| 6 | etcd health check | `oc rsh -n openshift-etcd <etcd-pod> etcdctl endpoint health` |
+| 7 | etcd members and status | `oc rsh -n openshift-etcd <etcd-pod> etcdctl member list -w table` / `etcdctl endpoint status -w table` |
+| 8 | etcd logs | `oc logs -n openshift-etcd <etcd-pod> -c etcd` |
+| 9 | Status of all cluster operators | `oc get clusteroperators` |
+| 10 | Investigate a degraded operator | `oc describe clusteroperator <name>` + `oc get pods -n openshift-<name>` + `oc logs` |
+| 11 | Cluster version details | `oc get clusterversion` / `oc describe clusterversion` |
+| 12 | Client and server versions | `oc version` |
+
+---
+
+# Examples with sample output
+
+> The output below is made up but realistic, so names, versions and numbers will differ in your cluster.
+
+---
+
+## 1. Node overview: `oc get nodes`
+
+```bash
+oc get nodes
+```
+```
+NAME       STATUS   ROLES                  AGE   VERSION
+master-0   Ready    control-plane,master   90d   v1.29.5+29c95f3
+master-1   Ready    control-plane,master   90d   v1.29.5+29c95f3
+master-2   Ready    control-plane,master   90d   v1.29.5+29c95f3
+worker-0   Ready    worker                 90d   v1.29.5+29c95f3
+worker-1   NotReady worker                 90d   v1.29.5+29c95f3
+```
+
+> `worker-1` is `NotReady`, so investigate it with `oc describe node worker-1`. Other states to watch for are `SchedulingDisabled` (the node is cordoned) and `Unknown` (the kubelet isn't reporting).
+
+---
+
+## 2. Node resource usage: `oc adm top nodes`
+
+```bash
+oc adm top nodes
+```
+```
+NAME       CPU(cores)   CPU%   MEMORY(bytes)   MEMORY%
+master-0   812m         23%    9876Mi          65%
+master-1   745m         21%    9512Mi          62%
+master-2   790m         22%    9634Mi          63%
+worker-0   1204m        34%    7123Mi          47%
+```
+
+If metrics are not available (for example on OpenShift Local):
+```
+error: metrics not available yet
+```
+
+---
+
+## 3. Check that the metrics API is available
+
+```bash
+oc get apiservice v1beta1.metrics.k8s.io
+```
+```
+NAME                     SERVICE                                  AVAILABLE   AGE
+v1beta1.metrics.k8s.io   openshift-monitoring/metrics-server      True        90d
+```
+
+If `AVAILABLE` is `False`, check the monitoring pods:
+```bash
+oc get pods -n openshift-monitoring | grep -E 'metrics-server|prometheus-adapter'
+```
+```
+metrics-server-6b8f7c9d5-2xkpl   1/1     Running   0          12d
+metrics-server-6b8f7c9d5-9qwzt   1/1     Running   0          12d
+```
+
+> The transcript mentions the "metrics server". In OpenShift, the metrics come from the monitoring stack in `openshift-monitoring` (`metrics-server` in newer versions, `prometheus-adapter` in older ones).
+
+---
+
+## 4. Node details: `oc describe node`
+
+```bash
+oc describe node worker-0
+```
+```
+Name:               worker-0
+Roles:              worker
+Labels:             kubernetes.io/hostname=worker-0
+                    node-role.kubernetes.io/worker=
+                    node.openshift.io/os_id=rhcos
+Taints:             <none>
+Unschedulable:      false
+Conditions:
+  Type             Status  LastHeartbeatTime   Reason                       Message
+  ----             ------  -----------------   ------                       -------
+  MemoryPressure   False   2m ago              KubeletHasSufficientMemory   kubelet has sufficient memory available
+  DiskPressure     False   2m ago              KubeletHasNoDiskPressure     kubelet has no disk pressure
+  PIDPressure      False   2m ago              KubeletHasSufficientPID      kubelet has sufficient PID available
+  Ready            True    2m ago              KubeletReady                 kubelet is posting ready status
+Capacity:
+  cpu:                4
+  memory:             16364588Ki
+  pods:               250
+Allocatable:
+  cpu:                3500m
+  memory:             15213612Ki
+  pods:               250
+Non-terminated Pods:  (24 in total)
+  Namespace          Name                         CPU Requests  CPU Limits  Memory Requests  Memory Limits  Age
+  ---------          ----                         ------------  ----------  ---------------  -------------  ---
+  my-project         first-app-7d9f8c6b5-4xk2p    10m (0%)      0 (0%)      50Mi (0%)        0 (0%)         3d
+  openshift-dns      dns-default-t8xvb            60m (1%)      0 (0%)      110Mi (0%)       0 (0%)         90d
+  ...
+Allocated resources:
+  Resource           Requests      Limits
+  --------           --------      ------
+  cpu                1520m (43%)   400m (11%)
+  memory             5832Mi (39%)  1024Mi (6%)
+Events:
+  Type    Reason                   Age   From     Message
+  ----    ------                   ----  ----     -------
+  Normal  NodeHasSufficientMemory  12d   kubelet  Node worker-0 status is now: NodeHasSufficientMemory
+```
+
+What to look for:
+- **Conditions:** `MemoryPressure`, `DiskPressure` and `PIDPressure` should be `False`, and `Ready` should be `True`.
+- **Allocated resources:** how much of the node's capacity has been requested.
+- **Non-terminated Pods:** which pods are running on the node.
+- **Events:** recent problems.
+
+Show only the conditions:
+```bash
+oc describe node worker-0 | grep -A6 Conditions
+```
+
+---
+
+## 5. Find the etcd pods
+
+```bash
+oc get pods -n openshift-etcd -l app=etcd
+```
+```
+NAME            READY   STATUS    RESTARTS   AGE
+etcd-master-0   4/4     Running   0          90d
+etcd-master-1   4/4     Running   0          90d
+etcd-master-2   4/4     Running   0          90d
+```
+
+On OpenShift Local (a single node):
+```
+NAME       READY   STATUS    RESTARTS   AGE
+etcd-crc   4/4     Running   0          45d
+```
+
+---
+
+## 6. etcd health check: `etcdctl endpoint health`
+
+```bash
+oc rsh -n openshift-etcd etcd-master-0 etcdctl endpoint health
+```
+```
+https://192.168.10.11:2379 is healthy: successfully committed proposal: took = 9.234ms
+https://192.168.10.12:2379 is healthy: successfully committed proposal: took = 8.876ms
+https://192.168.10.13:2379 is healthy: successfully committed proposal: took = 10.112ms
+```
+
+Or open a shell first:
+```bash
+oc rsh -n openshift-etcd etcd-master-0
+```
+```
+Defaulted container "etcdctl" out of: etcdctl, etcd, etcd-metrics, etcd-readyz, ...
+sh-5.1# etcdctl endpoint health
+https://192.168.10.11:2379 is healthy: successfully committed proposal: took = 9.234ms
+...
+sh-5.1# exit
+```
+
+> `oc rsh` opens the `etcdctl` container by default. The certificates and endpoints are already set there, so `etcdctl` works without extra flags.
+
+---
+
+## 7. etcd members and status
+
+```bash
+oc rsh -n openshift-etcd etcd-master-0 etcdctl member list -w table
+```
+```
++------------------+---------+----------+----------------------------+----------------------------+------------+
+|        ID        | STATUS  |   NAME   |         PEER ADDRS         |        CLIENT ADDRS        | IS LEARNER |
++------------------+---------+----------+----------------------------+----------------------------+------------+
+| 3a5f8c2e1b9d4a71 | started | master-0 | https://192.168.10.11:2380 | https://192.168.10.11:2379 |      false |
+| 7c1d9e4b2f8a6c35 | started | master-1 | https://192.168.10.12:2380 | https://192.168.10.12:2379 |      false |
+| b2e8f6a3d1c97e54 | started | master-2 | https://192.168.10.13:2380 | https://192.168.10.13:2379 |      false |
++------------------+---------+----------+----------------------------+----------------------------+------------+
+```
+
+```bash
+oc rsh -n openshift-etcd etcd-master-0 etcdctl endpoint status -w table
+```
+```
++----------------------------+------------------+---------+---------+-----------+------------+-----------+------------+--------------------+--------+
+|          ENDPOINT          |        ID        | VERSION | DB SIZE | IS LEADER | IS LEARNER | RAFT TERM | RAFT INDEX | RAFT APPLIED INDEX | ERRORS |
++----------------------------+------------------+---------+---------+-----------+------------+-----------+------------+--------------------+--------+
+| https://192.168.10.11:2379 | 3a5f8c2e1b9d4a71 |  3.5.14 |  142 MB |      true |      false |        12 |   18234567 |           18234567 |        |
+| https://192.168.10.12:2379 | 7c1d9e4b2f8a6c35 |  3.5.14 |  141 MB |     false |      false |        12 |   18234567 |           18234567 |        |
+| https://192.168.10.13:2379 | b2e8f6a3d1c97e54 |  3.5.14 |  142 MB |     false |      false |        12 |   18234567 |           18234567 |        |
++----------------------------+------------------+---------+---------+-----------+------------+-----------+------------+--------------------+--------+
+```
+
+What to look for:
+- **Exactly one leader** (`IS LEADER = true`).
+- **Similar DB SIZE** on every member.
+- **Matching RAFT INDEX** values. If one member lags behind, it has a problem.
+- **No ERRORS.**
+
+---
+
+## 8. etcd logs: `oc logs -c etcd`
+
+```bash
+oc logs -n openshift-etcd etcd-master-0 -c etcd --tail=5
+```
+```
+{"level":"info","ts":"2026-12-21T16:20:01.123Z","caller":"etcdserver/server.go:1395","msg":"triggering snapshot","local-member-id":"3a5f8c2e1b9d4a71","applied-index":18230000}
+{"level":"info","ts":"2026-12-21T16:20:01.456Z","caller":"mvcc/index.go:214","msg":"compact tree index","revision":15234567}
+{"level":"info","ts":"2026-12-21T16:20:01.789Z","caller":"mvcc/kvstore_compaction.go:66","msg":"finished scheduled compaction","compact-revision":15234567,"took":"98.2ms"}
+{"level":"warn","ts":"2026-12-21T16:21:12.345Z","caller":"etcdserver/util.go:170","msg":"apply request took too long","took":"215.4ms","expected-duration":"200ms"}
+{"level":"info","ts":"2026-12-21T16:22:01.111Z","caller":"etcdserver/server.go:1395","msg":"triggering snapshot","local-member-id":"3a5f8c2e1b9d4a71"}
+```
+
+Show only the warnings and errors:
+```bash
+oc logs -n openshift-etcd etcd-master-0 -c etcd | grep -E '"level":"(warn|error)"'
+```
+
+> Warnings such as `apply request took too long` usually mean **slow disks** or high load. etcd needs fast storage.
+
+---
+
+## 9. Status of all cluster operators: `oc get clusteroperators`
+
+```bash
+oc get clusteroperators
+```
+```
+NAME                                       VERSION   AVAILABLE   PROGRESSING   DEGRADED   SINCE   MESSAGE
+authentication                             4.16.0    True        False         False      12d
+console                                    4.16.0    True        False         False      12d
+dns                                        4.16.0    True        False         False      90d
+etcd                                       4.16.0    True        False         False      90d
+image-registry                             4.16.0    True        False         True       2h      Degraded: The registry is removed
+ingress                                    4.16.0    True        True          False      5m      ingresscontroller "default" is progressing
+kube-apiserver                             4.16.0    True        False         False      90d
+kube-controller-manager                    4.16.0    True        False         False      90d
+kube-scheduler                             4.16.0    True        False         False      90d
+monitoring                                 4.16.0    True        False         False      12d
+network                                    4.16.0    True        False         False      90d
+...
+```
+
+How to read the columns:
+
+| Column | Healthy value | Meaning when it's not |
+|---|---|---|
+| **AVAILABLE** | `True` | The operator's service is down |
+| **PROGRESSING** | `False` | An update or rollout is in progress (usually temporary) |
+| **DEGRADED** | `False` | Something is wrong and needs to be investigated |
+
+The short form is `oc get co`.
+
+Show only the operators with problems:
+```bash
+oc get co | grep -v 'True        False         False'
+```
+
+---
+
+## 10. Investigate a degraded operator
+
+**Step 1: Read the operator's conditions**
+```bash
+oc describe clusteroperator image-registry
+```
+```
+Name:         image-registry
+...
+Status:
+  Conditions:
+    Last Transition Time:  2026-12-21T14:20:11Z
+    Message:               Available: The registry is removed
+    Reason:                Removed
+    Status:                True
+    Type:                  Available
+    Last Transition Time:  2026-12-21T14:20:11Z
+    Message:               Degraded: The registry is removed
+    Reason:                Removed
+    Status:                True
+    Type:                  Degraded
+  Related Objects:
+    Group:      imageregistry.operator.openshift.io
+    Name:       cluster
+    Resource:   configs
+    Namespace:  openshift-image-registry
+    Resource:   namespaces
+  Versions:
+    Name:     operator
+    Version:  4.16.0
+```
+
+**Step 2: Check the pods in the operator's namespace**
+```bash
+oc get pods -n openshift-image-registry
+```
+```
+NAME                                               READY   STATUS             RESTARTS   AGE
+cluster-image-registry-operator-7f9c8d6b5-mx2pq    1/1     Running            0          90d
+image-registry-6c8f9d7b5-r2plk                     0/1     CrashLoopBackOff   12         2h
+node-ca-4kx8z                                      1/1     Running            0          90d
+```
+
+**Step 3: Read the logs**
+```bash
+oc logs -n openshift-image-registry deployment/cluster-image-registry-operator --tail=5
+```
+```
+I1221 14:20:11.123456       1 controller.go:291] object changed: *v1.Config, Name=cluster
+E1221 14:20:11.456789       1 controller.go:330] unable to sync: storage backend not configured, requeuing
+...
+```
+
+```bash
+oc logs -n openshift-image-registry image-registry-6c8f9d7b5-r2plk --previous
+```
+
+> The operator's namespace usually has the same name with an `openshift-` prefix, for example `openshift-image-registry`, `openshift-ingress-operator` or `openshift-authentication`. The **Related Objects** section of `oc describe co` tells you exactly which namespaces to look in.
+
+---
+
+## 11. Cluster version details: `oc get/describe clusterversion`
+
+```bash
+oc get clusterversion
+```
+```
+NAME      VERSION   AVAILABLE   PROGRESSING   SINCE   STATUS
+version   4.16.0    True        False         45d     Cluster version is 4.16.0
+```
+
+```bash
+oc describe clusterversion
+```
+```
+Name:         version
+...
+Spec:
+  Channel:     stable-4.16
+  Cluster ID:  a1b2c3d4-e5f6-7890-abcd-ef1234567890
+Status:
+  Conditions:
+    Message:  Done applying 4.16.0
+    Status:   True
+    Type:     Available
+    Status:   False
+    Type:     Failing
+    Message:  Cluster version is 4.16.0
+    Status:   False
+    Type:     Progressing
+    Status:   True
+    Type:     RetrievedUpdates
+  Desired:
+    Image:    quay.io/openshift-release-dev/ocp-release@sha256:...
+    Version:  4.16.0
+  History:
+    Completion Time:  2026-11-06T10:42:17Z
+    Started Time:     2026-11-06T09:15:03Z
+    State:            Completed
+    Version:          4.16.0
+    Completion Time:  2026-08-14T11:20:45Z
+    State:            Completed
+    Version:          4.15.18
+```
+
+What to look for:
+- **Channel:** the update channel the cluster follows
+- **Conditions:** `Available=True`, `Failing=False`, `Progressing=False`
+- **History:** previous upgrades and whether they finished
+
+Show available updates:
+```bash
+oc adm upgrade
+```
+```
+Cluster version is 4.16.0
+
+Upstream is unset, so the cluster will use an appropriate default.
+Channel: stable-4.16 (available channels: candidate-4.16, eus-4.16, fast-4.16, stable-4.16)
+
+Recommended updates:
+
+  VERSION     IMAGE
+  4.16.3      quay.io/openshift-release-dev/ocp-release@sha256:...
+  4.16.2      quay.io/openshift-release-dev/ocp-release@sha256:...
+```
+
+---
+
+## 12. Client and server versions: `oc version`
+
+```bash
+oc version
+```
+```
+Client Version: 4.16.0
+Kustomize Version: v5.0.4-0.20230601165947-6ce0bf390ce3
+Server Version: 4.16.0
+Kubernetes Version: v1.29.5+29c95f3
+```
+
+Client and server out of step:
+```
+Client Version: 4.12.0
+Kustomize Version: v4.5.7
+Server Version: 4.16.0
+Kubernetes Version: v1.29.5+29c95f3
+```
+
+> Here the client is several minor versions behind the server, so some commands or flags may not work. Download a matching `oc` from the web console (**? → Command Line Tools**).
+
+---
+
+### Exam tip
+
+A quick health check of the cluster, from top to bottom:
+```bash
+oc get clusterversion                 # is the cluster available and not failing?
+oc get co                             # is any operator degraded or unavailable?
+oc get nodes                          # are all nodes Ready?
+oc adm top nodes                      # is any node overloaded?
+oc get pods -A | grep -vE 'Running|Completed'   # are any pods failing?
+```
