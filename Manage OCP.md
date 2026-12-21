@@ -1210,3 +1210,307 @@ Add `--dry-run=client -o yaml` to an imperative `create` command to generate a Y
 ```bash
 oc create deployment web --image=nginxinc/nginx-unprivileged --dry-run=client -o yaml > web.yaml
 ```
+# Locating and Examining Container Images in OpenShift
+
+## Summary
+
+This lesson covers how to find and inspect the container images that run your pods:
+
+- **Images and image streams:** Every pod runs from a container image. Kubernetes has no built-in image management and depends on an image registry. OpenShift adds **image streams**, which are named pointers (tags) to images. Deployments can reference an image stream instead of a raw image address.
+- **Registries:** Images are stored in the internal OpenShift registry or in an external one such as Quay.io, registry.redhat.io or Docker Hub.
+- **The `openshift` project:** During installation, OpenShift creates a set of Red Hat image streams in the global `openshift` project. All users can view this project.
+- **Inspecting:**
+  - `oc get imagestreams -n openshift` lists the available image streams.
+  - `oc describe imagestream` shows the tags, the source registry and the image ID for each tag.
+  - `oc get image` and `oc describe image` show the image metadata, such as size, creation date, exposed ports and environment variables.
+  - `oc image extract` downloads the image's file system to a local directory so you can explore it.
+
+---
+
+## Command list
+
+| # | Purpose | Command |
+|---|---|---|
+| 1 | List image streams in the `openshift` project | `oc get imagestreams -n openshift` |
+| 2 | Show details of an image stream | `oc describe imagestream <name> -n openshift` |
+| 3 | List or show image stream tags | `oc get istag -n openshift` / `oc describe istag <name>:<tag> -n openshift` |
+| 4 | Show an image object | `oc get image <sha256:...>` |
+| 5 | Show detailed image metadata | `oc describe image <sha256:...>` |
+| 6 | Show image info from a registry | `oc image info <registry>/<image>:<tag>` |
+| 7 | Extract an image's file system locally | `oc image extract <registry>/<image>:<tag> --path /:<local-dir> --confirm` |
+| 8 | Find which image a pod is running | `oc get pod <name> -o jsonpath='{.spec.containers[*].image}'` |
+
+---
+
+# Examples with sample output
+
+> The output below is made up but realistic, so names, tags, digests and sizes will differ in your cluster.
+
+---
+
+## 1. List image streams: `oc get imagestreams -n openshift`
+
+```bash
+oc get imagestreams -n openshift
+```
+```
+NAME                 IMAGE REPOSITORY                                                         TAGS                         UPDATED
+dotnet               image-registry.openshift-image-registry.svc:5000/openshift/dotnet        8.0-ubi8,6.0-ubi8,latest     2 weeks ago
+golang               image-registry.openshift-image-registry.svc:5000/openshift/golang        1.20-ubi8,1.18-ubi8,latest   2 weeks ago
+httpd                image-registry.openshift-image-registry.svc:5000/openshift/httpd         2.4-ubi9,2.4-ubi8,latest     2 weeks ago
+mysql                image-registry.openshift-image-registry.svc:5000/openshift/mysql         8.0-el8,8.0-el9,latest       2 weeks ago
+nginx                image-registry.openshift-image-registry.svc:5000/openshift/nginx         1.22-ubi9,1.20-ubi8,latest   2 weeks ago
+nodejs               image-registry.openshift-image-registry.svc:5000/openshift/nodejs        20-ubi9,18-ubi8,latest       2 weeks ago
+python               image-registry.openshift-image-registry.svc:5000/openshift/python        3.11-ubi9,3.9-ubi8,latest    2 weeks ago
+...
+```
+
+The short name works too:
+```bash
+oc get is -n openshift
+```
+
+Image streams in your own project:
+```bash
+oc get is
+```
+```
+NAME        IMAGE REPOSITORY                                                          TAGS     UPDATED
+first-app   image-registry.openshift-image-registry.svc:5000/my-project/first-app     latest   2 days ago
+```
+
+> The transcript says "OC get image streams". The command is `oc get imagestreams` (written as one word), or `oc get is` for short.
+
+---
+
+## 2. Show details of an image stream: `oc describe imagestream`
+
+```bash
+oc describe imagestream nginx -n openshift
+```
+```
+Name:                   nginx
+Namespace:              openshift
+Created:                30 days ago
+Labels:                 samples.operator.openshift.io/managed=true
+Annotations:            openshift.io/display-name=Nginx HTTP server and a reverse proxy
+                        openshift.io/image.dockerRepositoryCheck=2026-11-20T10:12:44Z
+                        samples.operator.openshift.io/version=4.16.0
+Image Repository:       image-registry.openshift-image-registry.svc:5000/openshift/nginx
+Image Lookup:           local=false
+Unique Images:          5
+Tags:                   5
+
+1.22-ubi9 (latest)
+  tagged from registry.access.redhat.com/ubi9/nginx-122:latest
+
+  Build and serve static content via Nginx HTTP server and a reverse proxy.
+  Tags: builder, nginx
+
+  * registry.access.redhat.com/ubi9/nginx-122@sha256:4f6c3a8e1b2d...
+      2 weeks ago
+
+1.20-ubi8
+  tagged from registry.access.redhat.com/ubi8/nginx-120:latest
+
+  * registry.access.redhat.com/ubi8/nginx-120@sha256:9a1b7e2c5d3f...
+      2 weeks ago
+...
+```
+
+What to look for:
+- **Labels and Annotations:** metadata about the image stream
+- **Unique Images and Tags:** how many images the stream points to
+- **tagged from:** the source registry of each tag
+- **`@sha256:...`:** the image ID (digest), which you can use in the next steps
+
+---
+
+## 3. Image stream tags: `oc get istag` / `oc describe istag`
+
+```bash
+oc get istag -n openshift | grep nginx
+```
+```
+nginx:1.20-ubi8   image-registry.openshift-image-registry.svc:5000/openshift/nginx@sha256:9a1b7e2c5d3f...   2 weeks ago
+nginx:1.22-ubi9   image-registry.openshift-image-registry.svc:5000/openshift/nginx@sha256:4f6c3a8e1b2d...   2 weeks ago
+nginx:latest      image-registry.openshift-image-registry.svc:5000/openshift/nginx@sha256:4f6c3a8e1b2d...   2 weeks ago
+```
+
+```bash
+oc describe istag nginx:1.22-ubi9 -n openshift
+```
+```
+Image Name:     sha256:4f6c3a8e1b2d...
+Docker Image:   registry.access.redhat.com/ubi9/nginx-122@sha256:4f6c3a8e1b2d...
+Name:           sha256:4f6c3a8e1b2d...
+Created:        2 weeks ago
+Image Size:     118.4MB in 3 layers
+Image Created:  3 weeks ago
+Author:         <none>
+Arch:           amd64
+Command:        /bin/sh -c $STI_SCRIPTS_PATH/usage
+Working Dir:    /opt/app-root/src
+User:           1001
+Exposes Ports:  8080/tcp, 8443/tcp
+Environment:    NGINX_VERSION=1.22
+                NGINX_CONF_PATH=/etc/nginx/nginx.conf
+                ...
+```
+
+> `oc describe istag` is the quickest way to see an image's metadata, and it doesn't need cluster-admin rights.
+
+---
+
+## 4. Show an image object: `oc get image`
+
+```bash
+oc get image sha256:4f6c3a8e1b2d...
+```
+```
+NAME                       IMAGE REFERENCE
+sha256:4f6c3a8e1b2d...     registry.access.redhat.com/ubi9/nginx-122@sha256:4f6c3a8e1b2d...
+```
+
+> `image` objects are cluster-scoped, so you usually need cluster-admin rights to read them.
+
+---
+
+## 5. Detailed image metadata: `oc describe image`
+
+```bash
+oc describe image sha256:4f6c3a8e1b2d...
+```
+```
+Docker Image:   registry.access.redhat.com/ubi9/nginx-122@sha256:4f6c3a8e1b2d...
+Name:           sha256:4f6c3a8e1b2d...
+Created:        2 weeks ago
+Annotations:    image.openshift.io/dockerLayersOrder=ascending
+Image Size:     118.4MB in 3 layers
+Layers:         39.3MB  sha256:a1b2c3...
+                71.8MB  sha256:d4e5f6...
+                7.3MB   sha256:0718f9...
+Image Created:  3 weeks ago
+Author:         <none>
+Arch:           amd64
+Command:        /bin/sh -c $STI_SCRIPTS_PATH/usage
+Working Dir:    /opt/app-root/src
+User:           1001
+Exposes Ports:  8080/tcp, 8443/tcp
+Docker Labels:  io.k8s.description=Nginx is a web server and a reverse proxy server...
+                io.openshift.s2i.scripts-url=image:///usr/libexec/s2i
+                name=ubi9/nginx-122
+                version=1
+Environment:    PATH=/opt/app-root/src/bin:/opt/app-root/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+                NGINX_VERSION=1.22
+                NGINX_CONF_PATH=/etc/nginx/nginx.conf
+                NGINX_APP_ROOT=/opt/app-root
+                ...
+```
+
+Key fields: **Docker Image** (ID/digest), **Image Size**, **Image Created**, **Exposes Ports**, **User**, **Environment** and **Docker Labels**.
+
+---
+
+## 6. Image info from a registry: `oc image info`
+
+```bash
+oc image info registry.access.redhat.com/ubi9/nginx-122:latest
+```
+```
+Name:          registry.access.redhat.com/ubi9/nginx-122:latest
+Digest:        sha256:4f6c3a8e1b2d...
+Media Type:    application/vnd.docker.distribution.manifest.v2+json
+Created:       3w ago
+Image Size:    118.4MB in 3 layers
+OS:            linux
+Arch:          amd64
+Entrypoint:    container-entrypoint
+Command:       /bin/sh -c $STI_SCRIPTS_PATH/usage
+Working Dir:   /opt/app-root/src
+User:          1001
+Exposes Ports: 8080/tcp, 8443/tcp
+Environment:   NGINX_VERSION=1.22
+               ...
+```
+
+For multi-architecture images, choose a platform:
+```bash
+oc image info registry.access.redhat.com/ubi9/nginx-122:latest --filter-by-os=linux/amd64
+```
+
+---
+
+## 7. Extract an image's file system: `oc image extract`
+
+```bash
+mkdir -p /tmp/nginx-image
+oc image extract registry.access.redhat.com/ubi9/nginx-122:latest \
+  --path /:/tmp/nginx-image --confirm
+```
+*(no output on success)*
+
+Explore the extracted file system:
+```bash
+ls /tmp/nginx-image
+```
+```
+bin  boot  dev  etc  home  lib  lib64  media  mnt  opt  proc  root  run  sbin  srv  sys  tmp  usr  var
+```
+
+```bash
+cat /tmp/nginx-image/etc/nginx/nginx.conf | head -n 10
+```
+```
+# For more information on configuration, see:
+#   * Official English Documentation: http://nginx.org/en/docs/
+
+worker_processes auto;
+error_log /dev/stderr;
+pid /run/nginx.pid;
+...
+```
+
+Extract only one directory:
+```bash
+oc image extract registry.access.redhat.com/ubi9/nginx-122:latest \
+  --path /etc/nginx/:/tmp/nginx-conf --confirm
+```
+
+Extract from a registry that needs a sign-in (such as registry.redhat.io), using a pull secret:
+```bash
+oc extract secret/pull-secret -n openshift-config --to=/tmp --confirm
+oc image extract registry.redhat.io/ubi9/nginx-122:latest \
+  --path /:/tmp/nginx-image --confirm -a /tmp/.dockerconfigjson
+```
+
+> - `--path <image-path>:<local-dir>` sets what to extract and where to put it.
+> - `--confirm` is needed when the target directory is not empty.
+> - Add `--filter-by-os=linux/amd64` for multi-architecture images.
+
+---
+
+## 8. Find which image a pod is running
+
+```bash
+oc get pod first-app-7d9f8c6b5-4xk2p -o jsonpath='{.spec.containers[*].image}'
+```
+```
+image-registry.openshift-image-registry.svc:5000/my-project/first-app@sha256:7c3e9a1f...
+```
+
+For all pods in the project:
+```bash
+oc get pods -o custom-columns=POD:.metadata.name,IMAGE:.spec.containers[*].image
+```
+```
+POD                         IMAGE
+first-app-7d9f8c6b5-4xk2p   image-registry.openshift-image-registry.svc:5000/my-project/first-app@sha256:7c3e9a1f...
+nginx-6b8d9f7c4-p2xqs       nginxinc/nginx-unprivileged
+```
+
+---
+
+### Exam tip
+
+To trace where an image comes from, follow this chain: **pod → `.spec.containers[].image` → image stream tag (`oc describe istag`) → source registry and digest.** For a quick look at an image's metadata, `oc describe istag <stream>:<tag>` is often enough, and it doesn't need cluster-admin rights.
